@@ -1,0 +1,35 @@
+# Composer / vendor
+/vendor/
+composer.phar
+
+# Environment and secrets
+/config.php
+.env
+.env.*
+!.env.example
+*.pem
+
+# PHP unit / coverage
+/phpunit.xml
+.phpunit.result.cache
+/coverage/
+/.phpunit.cache/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs and temp
+*.log
+*.tmp
+/tmp/
+/logs/*.log
+!/logs/.htaccess
+
+# Tokens and sessions (keep data/.htaccess)
+/data/tokens/
+/data/sessions/

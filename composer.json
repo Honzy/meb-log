@@ -1,0 +1,36 @@
+{
+    "name": "honzy/meb-log",
+    "description": "Self-hosted PHP 8.3 EV charging, trip, and consumption logger for Volkswagen We Connect vehicles.",
+    "type": "project",
+    "license": "MIT",
+    "keywords": [
+        "volkswagen",
+        "meb",
+        "ev",
+        "charging",
+        "we-connect",
+        "self-hosted",
+        "php"
+    ],
+    "homepage": "https://github.com/Honzy/meb-log",
+    "support": {
+        "source": "https://github.com/Honzy/meb-log",
+        "issues": "https://github.com/Honzy/meb-log/issues"
+    },
+    "require": {
+        "php": ">=8.3",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-mysqli": "*"
+    },
+    "scripts": {
+        "lint": "@php -r \"foreach (array_merge(glob('*.php') ?: [], glob('app/lang/*.php') ?: []) as \\$f) { passthru(PHP_BINARY . ' -l ' . escapeshellarg(\\$f), \\$rc); if (\\$rc !== 0) { exit(\\$rc); } }\"",
+        "test": "@php cron.php --self-test",
+        "post-create-project-cmd": [
+            "@php -r \"file_exists('config.php') || copy('config.example.php', 'config.php');\""
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
