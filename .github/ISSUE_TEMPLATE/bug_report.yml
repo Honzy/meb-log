@@ -1,0 +1,43 @@
+name: Bug report
+description: Something does not work as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: php
+    attributes:
+      label: PHP version
+      placeholder: "8.3.x"
+  - type: input
+    id: db
+    attributes:
+      label: Database
+      placeholder: "MariaDB 10.11 / MySQL 8.0"
+  - type: input
+    id: hosting
+    attributes:
+      label: Hosting / web server
+      placeholder: "shared hosting, Apache / VPS, nginx"
+  - type: input
+    id: car
+    attributes:
+      label: Car model
+      placeholder: "VW ID.7 Tourer GTX"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: From logs/, with secrets, tokens and VIN removed.

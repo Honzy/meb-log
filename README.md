@@ -1,5 +1,8 @@
 # MEB Log
 
+[![CI](https://github.com/Honzy/meb-log/actions/workflows/ci.yml/badge.svg)](https://github.com/Honzy/meb-log/actions/workflows/ci.yml)
+
+
 Self-hosted PHP 8.3 charging, trip, and consumption logger for Volkswagen EVs (MEB / We Connect). Built with pure PHP and MySQL/MariaDB — no framework and zero runtime dependencies (Composer optional), designed to run cleanly on standard shared PHP hosting or VPS.
 
 ## Features
