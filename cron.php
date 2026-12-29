@@ -8,6 +8,8 @@ declare(strict_types=1);
  *   php cron.php --self-test
  *   php cron.php --login
  *   php cron.php --otp 123456
+ *   php cron.php --weather-sync [--full]
+ *   php cron.php --import-tronity --charges=Charges.xlsx --trips=Trips.xlsx [--dry-run] [--before=YYYY-MM-DD] [--all] [--import-weather] [--vin=...]
  *   https://your-domain.example/cron.php?token=...
  */
 
@@ -21,6 +23,40 @@ if ($isCli) {
     foreach ($argvList as $i => $arg) {
         if ($arg === '--self-test') {
             exit(meb_run_self_test());
+        }
+        if ($arg === '--import-tronity') {
+            require_once __DIR__ . '/meb_tronity.php';
+            $getOpt = static function (string $name) use ($argvList): ?string {
+                $prefix = '--' . $name . '=';
+                foreach ($argvList as $idx => $a) {
+                    if (str_starts_with($a, $prefix)) {
+                        return substr($a, strlen($prefix));
+                    }
+                    if ($a === '--' . $name && isset($argvList[$idx + 1]) && !str_starts_with((string) $argvList[$idx + 1], '--')) {
+                        return (string) $argvList[$idx + 1];
+                    }
+                }
+                return null;
+            };
+            $beforeOpt = $getOpt('before');
+            $allOpt = in_array('--all', $argvList, true);
+            $cutoffMode = $allOpt ? 'all' : ($beforeOpt !== null ? 'before' : 'auto');
+            try {
+                $res = meb_tronity_import([
+                    'charges_path' => $getOpt('charges'),
+                    'trips_path' => $getOpt('trips'),
+                    'cutoff_mode' => $cutoffMode,
+                    'before' => $beforeOpt,
+                    'dry_run' => in_array('--dry-run', $argvList, true),
+                    'import_weather' => in_array('--import-weather', $argvList, true),
+                    'vin' => $getOpt('vin'),
+                ]);
+                echo json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n";
+                exit(0);
+            } catch (Throwable $e) {
+                fwrite(STDERR, $e->getMessage() . "\n");
+                exit(1);
+            }
         }
         if ($arg === '--weather-sync') {
             try {

@@ -355,11 +355,13 @@ function meb_db(): mysqli
 
     $cfg = meb_config()['db'];
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+    $port = isset($cfg['port']) && (int) $cfg['port'] > 0 ? (int) $cfg['port'] : null;
     $db = new mysqli(
         (string) $cfg['host'],
         (string) $cfg['username'],
         (string) $cfg['password'],
-        (string) $cfg['database']
+        (string) $cfg['database'],
+        $port
     );
     $db->set_charset((string) ($cfg['charset'] ?? 'utf8mb4'));
     return $db;
@@ -5470,6 +5472,146 @@ function meb_run_self_test(): int
         && meb_table('logs', ['prefix' => '']) === 'logs'
         && $badPrefixRejected
     );
+
+    // Official Tronity importer offline self-tests.
+    require_once __DIR__ . '/meb_tronity.php';
+    $ok(
+        'tronity files, UI allowlist, and localized docs present',
+        is_file(__DIR__ . '/meb_tronity.php')
+        && is_file(__DIR__ . '/import.php')
+        && in_array('import.php', meb_ui_allowed_pages(), true)
+        && is_file(__DIR__ . '/doc/tronity.md')
+        && is_file(__DIR__ . '/doc/tronity.cs.md')
+        && is_file(__DIR__ . '/doc/tronity.de.md')
+        && is_file(__DIR__ . '/doc/screenshots/tronity-export.jpg')
+    );
+
+    $ok(
+        'tronity rate and datetime parsers handle currencies, free 0, and Excel serial dates',
+        meb_tronity_parse_rate('0 Kč') === 0.0
+        && meb_tronity_parse_rate('10kč') === 10.0
+        && meb_tronity_parse_rate('7.5 DC') === 7.5
+        && meb_tronity_parse_rate('0,35 €') === 0.35
+        && meb_tronity_parse_rate('$0.28') === 0.28
+        && meb_tronity_parse_rate('') === null
+        && meb_tronity_parse_datetime('2026-12-29 14:00') === '2026-12-29 14:00:00'
+        && meb_tronity_parse_datetime('29.12.2026 14:05') === '2026-12-29 14:05:00'
+        && meb_tronity_parse_datetime('46020.5') === '2025-12-29 12:00:00'
+        && meb_tronity_parse_datetime('2026-02-31 12:00') === null
+    );
+
+    $trChgHeaders = ['Start Date', 'End Date', 'Start Level', 'End Level', 'Duration', 'Charged (kWh)', 'Charged total (kWh)', 'Max (kW)', 'Costs (EUR)', 'Odometer (km)', 'Charging rate'];
+    $trTripHeaders = ['Start', 'End', 'Start Level', 'End Level', 'Duration', 'Distance (km)', 'Weather (C)', 'Odometer (km)'];
+    $ok(
+        'tronity detects Charges vs Trips headers',
+        meb_tronity_detect_type($trChgHeaders) === 'charges'
+        && meb_tronity_detect_type($trTripHeaders) === 'trips'
+        && meb_tronity_detect_type(['Foo', 'Bar']) === null
+    );
+
+    $trParsedCharges = meb_tronity_parse_charges($trChgHeaders, [
+        [
+            'Start Date' => '2026-01-05 08:00',
+            'End Date' => '2026-01-05 10:00',
+            'Start Level' => '20',
+            'End Level' => '80',
+            'Duration' => '02:00',
+            'Charged (kWh)' => '46.2',
+            'Charged total (kWh)' => '50.0',
+            'Max (kW)' => '11',
+            'Costs (EUR)' => '19.5',
+            'Odometer (km)' => '0',
+            'Charging rate' => '0.39 EUR',
+        ],
+        [
+            'Start Date' => '2026-01-06 12:00',
+            'End Date' => '2026-01-06 13:00',
+            'Start Level' => '50',
+            'End Level' => '60',
+            'Duration' => '01:00',
+            'Charged (kWh)' => '7.7',
+            'Charged total (kWh)' => '8.0',
+            'Max (kW)' => '11',
+            'Costs (EUR)' => null,
+            'Odometer (km)' => '12345',
+            'Charging rate' => '0 Kč',
+        ],
+    ], 0.35, 77.0);
+    $ok(
+        'tronity charge parser handles currency-agnostic costs, free 0 rate, and odo=0 -> null',
+        count($trParsedCharges) === 2
+        && $trParsedCharges[0]['energy_kwh_manual'] === 50.0
+        && $trParsedCharges[0]['price_per_kwh'] === 0.39
+        && $trParsedCharges[0]['cost'] === 19.5
+        && $trParsedCharges[0]['odometer_km'] === null
+        && $trParsedCharges[1]['price_per_kwh'] === 0.0
+        && $trParsedCharges[1]['cost'] === 0.0
+        && $trParsedCharges[1]['odometer_km'] === 12345
+    );
+
+    $trParsedTrips = meb_tronity_parse_trips($trTripHeaders, [
+        [
+            'Start' => '2026-01-10 08:00',
+            'End' => '2026-01-10 09:05',
+            'Start Level' => '80',
+            'End Level' => '55',
+            'Duration' => '01:05',
+            'Distance (km)' => '90',
+            'Weather (C)' => '-3',
+            'Odometer (km)' => '10090',
+        ],
+        [
+            'Start' => '2026-01-10 12:00',
+            'End' => '2026-01-10 12:00',
+            'Start Level' => '55',
+            'End Level' => '54',
+            'Duration' => '00:00',
+            'Distance (km)' => '4',
+            'Weather (C)' => '2',
+            'Odometer (km)' => '10094',
+        ],
+    ]);
+    $trTripSnaps = meb_tronity_build_trip_snapshots($trParsedTrips, 'TESTVIN0000000001');
+    $trReadings = array_map(
+        static fn (array $s): array => [(string) $s['captured_at'], (int) $s['odometer_km'], $s['soc_pct']],
+        $trTripSnaps
+    );
+    $trReconstructed = meb_trips_from_readings($trReadings);
+    $ok(
+        'tronity trip snapshots interpolate long trips (>25 min) and reconstruct cleanly',
+        count($trTripSnaps) === 7 // 1 start + 3 mids (20/40/60m) + 1 end + 2 snaps for 0-min trip
+        && count($trReconstructed) === 2
+        && ($trReconstructed[0]['km'] ?? 0) === 90
+        && empty($trReconstructed[0]['approx_start'])
+        && ($trReconstructed[1]['km'] ?? 0) === 4
+        && ($trParsedTrips[0]['weather_c'] ?? null) === -3.0
+    );
+
+    // End-to-end minimal XLSX ZIP test covering both ZipArchive and pure-PHP ZIP fallback + XXE guard.
+    $xxeRejected = false;
+    try {
+        meb_xlsx_load_xml('<!DOCTYPE foo [<!ENTITY xxe "bad">]><root/>');
+    } catch (RuntimeException) {
+        $xxeRejected = true;
+    }
+    $xlsxBothOk = false;
+    if (class_exists('ZipArchive')) {
+        $tmpXlsx = sys_get_temp_dir() . '/meb_tronity_test_' . bin2hex(random_bytes(4)) . '.xlsx';
+        $za = new ZipArchive();
+        if ($za->open($tmpXlsx, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true) {
+            $za->addFromString('xl/sharedStrings.xml', '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Start</t></si><si><t>End</t></si><si><t>Distance (km)</t></si><si><t>Odometer (km)</t></si></sst>');
+            $za->addFromString('xl/worksheets/sheet1.xml', '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row><row r="2"><c r="A2" t="str"><v>2026-03-01 09:00</v></c><c r="B2" t="str"><v>2026-03-01 09:15</v></c><c r="C2"><v>12</v></c><c r="D2"><v>20012</v></c></row></sheetData></worksheet>');
+            $za->close();
+            $rZip = meb_xlsx_read_rows($tmpXlsx, false);
+            $rPure = meb_xlsx_read_rows($tmpXlsx, true);
+            @unlink($tmpXlsx);
+            $xlsxBothOk = $rZip === $rPure
+                && count($rZip['rows']) === 1
+                && ($rZip['rows'][0]['Distance (km)'] ?? '') === '12'
+                && ($rZip['rows'][0]['Odometer (km)'] ?? '') === '20012';
+        }
+    }
+    $ok('meb_xlsx_read_rows parses XLSX identically via ZipArchive & pure-PHP fallback and rejects XXE', $xxeRejected && $xlsxBothOk);
 
     return $failed === 0 ? 0 : 1;
 }

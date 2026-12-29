@@ -17,6 +17,7 @@ Self-hosted PHP 8.3 charging, trip, and consumption logger for Volkswagen EVs (M
 - **Hourly weather sync**: automatically fetches historical and current hourly temperatures from [Open-Meteo](https://open-meteo.com/) for your configured location.
 - **Read-only AI JSON export (`export.php`)**: token-protected JSON feed (summary, monthly stats, merged trips, charging sessions) stripped of VIN and GPS for analysis with AI assistants.
 - **Disconnect alerts**: optional SMTP email notification (sent once per outage) when the We Connect session requires re-authentication.
+- **Tronity history import (`import.php` / CLI)**: zero-dependency `.xlsx` import of historical Tronity charges and trips (see [`doc/tronity.md`](doc/tronity.md)).
 - **Multi-language UI**: English (`en`), Czech (`cs`), and German (`de`) in `app/lang/`, configured in `config.php`.
 
 ## Screenshots
@@ -73,7 +74,12 @@ php cron.php --otp 123456           # Complete email OTP verification
 php cron.php                        # Run one vehicle poll + periodic weather sync
 php cron.php --weather-sync         # Incremental Open-Meteo sync
 php cron.php --weather-sync --full  # Full historical weather backfill
+php cron.php --import-tronity --charges=Charges.xlsx --trips=Trips.xlsx --dry-run
 ```
+
+## Importing History from Tronity
+
+Historical charging sessions and trips exported from Tronity (`.xlsx`) can be imported via the web UI (`import.php`) or CLI (`cron.php --import-tronity`), safely without overwriting existing live data. See [`doc/tronity.md`](doc/tronity.md) for step-by-step instructions.
 
 ## Weather & Ambient Temperature (Optional)
 

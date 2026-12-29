@@ -63,6 +63,7 @@ function meb_ui_allowed_pages(): array
         'trips.php',
         'calendar.php',
         'logs.php',
+        'import.php',
     ];
 }
 
@@ -468,6 +469,7 @@ function meb_ui_nav(string $current): string
         'trips.php' => meb_t('nav.charts'),
         'calendar.php' => meb_t('nav.calendar'),
         'logs.php' => meb_t('nav.logs'),
+        'import.php' => meb_t('nav.import'),
     ];
     $html = '<nav class="nav">';
     foreach ($items as $href => $label) {

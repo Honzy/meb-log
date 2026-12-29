@@ -17,6 +17,7 @@ Self-hosted PHP-8.3-Logger für Ladevorgänge, Fahrten und Verbrauch von Volkswa
 - **Stündliche Wettersynchronisation**: lädt historische und aktuelle Stundentemperaturen automatisch von [Open-Meteo](https://open-meteo.com/) für den konfigurierten Standort.
 - **Schreibgeschützter KI-JSON-Export (`export.php`)**: per Token geschützter JSON-Feed (Zusammenfassung, Monatsstatistiken, zusammengefasste Fahrten, Ladevorgänge) ohne FIN/VIN und GPS zur Auswertung mit KI-Assistenten.
 - **Trennungsbenachrichtigungen**: optionale SMTP-E-Mail-Benachrichtigung (einmal pro Ausfall), wenn die We-Connect-Sitzung eine erneute Anmeldung erfordert.
+- **Tronity-Historienimport (`import.php` / CLI)**: abhängigkeitsfreier `.xlsx`-Import historischer Tronity-Ladevorgänge und -Fahrten (siehe [`doc/tronity.de.md`](doc/tronity.de.md)).
 - **Mehrsprachige Oberfläche**: Englisch (`en`), Tschechisch (`cs`) und Deutsch (`de`) in `app/lang/`, konfigurierbar über `config.php`.
 
 ## Screenshots
@@ -73,7 +74,12 @@ php cron.php --otp 123456           # E-Mail-OTP-Verifizierung abschließen
 php cron.php                        # Einen Fahrzeugabruf + periodische Wettersynchronisation ausführen
 php cron.php --weather-sync         # Inkrementelle Open-Meteo-Synchronisation
 php cron.php --weather-sync --full  # Vollständiger historischer Wetter-Abruf
+php cron.php --import-tronity --charges=Charges.xlsx --trips=Trips.xlsx --dry-run
 ```
+
+## Import der Historie aus Tronity
+
+Historische Ladevorgänge und Fahrten aus Tronity (`.xlsx`) lassen sich sicher über die Weboberfläche (`import.php`) oder die CLI (`cron.php --import-tronity`) importieren, ohne bestehende Live-Daten zu überschreiben. Eine detaillierte Anleitung findest du in [`doc/tronity.de.md`](doc/tronity.de.md).
 
 ## Wetter & Außentemperatur (optional)
 
