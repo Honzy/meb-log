@@ -38,6 +38,11 @@ return [
     'nav.import' => 'Import',
     'nav.logout' => 'Odhlásit',
 
+    'theme.dark' => 'Tmavý',
+    'theme.light' => 'Světlý',
+    'theme.switch_to_dark' => 'Přepnout na tmavý režim',
+    'theme.switch_to_light' => 'Přepnout na světlý režim',
+
     'auth.wrong_password' => 'Špatné heslo.',
     'auth.rate_limited' => 'Příliš mnoho neúspěšných pokusů — zkus to znovu za pár minut.',
     'auth.lede' => 'Soukromý přehled — nejdřív heslo.',

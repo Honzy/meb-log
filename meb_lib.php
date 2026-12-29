@@ -5613,5 +5613,26 @@ function meb_run_self_test(): int
     }
     $ok('meb_xlsx_read_rows parses XLSX identically via ZipArchive & pure-PHP fallback and rejects XXE', $xxeRejected && $xlsxBothOk);
 
+    $themeCss = meb_ui_shared_css();
+    $themeJs = meb_ui_theme_init_script();
+    $brandHtml = meb_ui_brand_bar('MEB');
+    $allPagesThemed = true;
+    foreach (meb_ui_allowed_pages() as $pg) {
+        $pgSrc = (string) file_get_contents(__DIR__ . '/' . $pg);
+        if (!str_contains($pgSrc, 'meb_ui_theme_init_script()') || !str_contains($pgSrc, 'meb_ui_brand_bar(')) {
+            $allPagesThemed = false;
+            break;
+        }
+    }
+    $ok(
+        'dark mode CSS, localStorage theme persistence, topbar toggle, and Chart.js theme sync present',
+        str_contains($themeCss, ':root[data-theme="dark"]')
+        && str_contains($themeJs, 'localStorage')
+        && str_contains($themeJs, 'meb:themechange')
+        && str_contains($brandHtml, 'data-theme-toggle')
+        && str_contains((string) file_get_contents(__DIR__ . '/trips.php'), 'meb:themechange')
+        && $allPagesThemed
+    );
+
     return $failed === 0 ? 0 : 1;
 }

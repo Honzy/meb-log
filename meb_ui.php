@@ -194,13 +194,14 @@ function meb_ui_require_unlock(string $pageTitle): void
     $script = basename((string) ($_SERVER['SCRIPT_NAME'] ?? 'index.php'));
     $return = in_array($script, meb_ui_allowed_pages(), true) ? $script : 'index.php';
     $css = meb_ui_shared_css();
+    $themeScript = meb_ui_theme_init_script();
 
     header('Content-Type: text/html; charset=UTF-8');
     header('Cache-Control: no-store');
     echo '<!DOCTYPE html><html lang="' . meb_h(meb_t('meta.html_lang')) . '"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
-    echo '<title>' . meb_h($pageTitle) . '</title><style>' . $css . '</style></head><body><main>';
-    echo '<h1 class="brand">' . meb_h(meb_app_name()) . '</h1>';
+    echo '<title>' . meb_h($pageTitle) . '</title>' . $themeScript . '<style>' . $css . '</style></head><body><main>';
+    echo meb_ui_brand_bar(meb_app_name());
     echo '<p class="lede">' . meb_h(meb_t('auth.lede')) . '</p>';
     if ($error !== '') {
         echo '<p class="msg err">' . meb_h($error) . '</p>';
@@ -216,27 +217,126 @@ function meb_ui_require_unlock(string $pageTitle): void
     exit;
 }
 
+/**
+ * Emits a tiny synchronous <head> script that restores the saved light/dark theme from
+ * localStorage (falling back to prefers-color-scheme) before first paint and wires up
+ * all [data-theme-toggle] buttons across the page.
+ */
+function meb_ui_theme_init_script(): string
+{
+    $labelsJson = (string) json_encode([
+        'dark' => meb_t('theme.dark'),
+        'light' => meb_t('theme.light'),
+        'toDark' => meb_t('theme.switch_to_dark'),
+        'toLight' => meb_t('theme.switch_to_light'),
+    ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+
+    return '<script>(function(){'
+        . 'var KEY="meb_theme",L=' . $labelsJson . ',root=document.documentElement;'
+        . 'function readSaved(){try{var v=localStorage.getItem(KEY);return(v==="dark"||v==="light")?v:null;}catch(e){return null;}}'
+        . 'function sysTheme(){return(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";}'
+        . 'var sun="<svg viewBox=\\"0 0 24 24\\" width=\\"15\\" height=\\"15\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"><circle cx=\\"12\\" cy=\\"12\\" r=\\"4\\"/><path d=\\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\\"/></svg>";'
+        . 'var moon="<svg viewBox=\\"0 0 24 24\\" width=\\"15\\" height=\\"15\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"><path d=\\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\\"/></svg>";'
+        . 'function syncButtons(t){var isDark=t==="dark";document.querySelectorAll("[data-theme-toggle]").forEach(function(b){'
+        . 'var ic=b.querySelector(".theme-icon"),lb=b.querySelector(".theme-label");'
+        . 'if(ic)ic.innerHTML=isDark?sun:moon;'
+        . 'if(lb)lb.textContent=isDark?L.light:L.dark;'
+        . 'var tip=isDark?L.toLight:L.toDark;'
+        . 'b.setAttribute("aria-label",tip);b.setAttribute("title",tip);b.setAttribute("aria-pressed",isDark?"true":"false");'
+        . '});}'
+        . 'function apply(t,emit){root.setAttribute("data-theme",t);syncButtons(t);'
+        . 'if(emit){try{window.dispatchEvent(new CustomEvent("meb:themechange",{detail:{theme:t}}));}catch(e){}}}'
+        . 'var initial=readSaved()||sysTheme();'
+        . 'root.setAttribute("data-theme",initial);'
+        . 'document.addEventListener("DOMContentLoaded",function(){syncButtons(root.getAttribute("data-theme")||initial);});'
+        . 'document.addEventListener("click",function(ev){var btn=ev.target&&ev.target.closest?ev.target.closest("[data-theme-toggle]"):null;if(!btn)return;'
+        . 'var next=(root.getAttribute("data-theme")==="dark")?"light":"dark";'
+        . 'try{localStorage.setItem(KEY,next);}catch(e){}'
+        . 'apply(next,true);});'
+        . 'if(window.matchMedia){var mq=window.matchMedia("(prefers-color-scheme: dark)");'
+        . 'var onSys=function(e){if(!readSaved())apply(e.matches?"dark":"light",true);};'
+        . 'if(mq.addEventListener)mq.addEventListener("change",onSys);}'
+        . '})();</script>';
+}
+
+/**
+ * Renders the top brand heading row with the light/dark mode toggle button on the right.
+ */
+function meb_ui_brand_bar(string $appName): string
+{
+    return '<header class="topbar">'
+        . '<h1 class="brand">' . meb_h($appName) . '</h1>'
+        . '<button type="button" class="theme-toggle" data-theme-toggle aria-label="' . meb_h(meb_t('theme.switch_to_dark')) . '">'
+        . '<span class="theme-icon" aria-hidden="true"></span>'
+        . '<span class="theme-label">' . meb_h(meb_t('theme.dark')) . '</span>'
+        . '</button>'
+        . '</header>';
+}
+
 function meb_ui_shared_css(): string
 {
     return <<<'CSS'
 :root {
+  color-scheme: light;
   --bg: #f3efe6;
+  --bg-top: #f7f3eb;
+  --bg-bottom: #ebe4d7;
+  --bg-glow: #e7f0ea;
   --ink: #1c1a16;
   --muted: #6b6458;
   --line: #d7d0c3;
   --card: #fffdf8;
+  --input-bg: #ffffff;
+  --soft-bg: rgba(255, 253, 248, 0.78);
   --accent: #0f4c3a;
+  --accent-ink: #f7f3eb;
+  --accent-tint: rgba(15, 76, 58, 0.07);
+  --accent-tint-strong: rgba(15, 76, 58, 0.12);
   --ok: #1f7a4c;
+  --ok-line: #b7d7c4;
   --warn: #9a6b12;
+  --warn-line: #e2d1a4;
   --danger: #8b2e2e;
+  --danger-line: #e0b4b4;
+  --empty-day: rgba(0, 0, 0, 0.015);
+  --mark-drive: #3d9a4a;
+  --mark-charge: #3b82c4;
+  --chart-grid: rgba(107, 100, 88, 0.25);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141615;
+  --bg-top: #181b19;
+  --bg-bottom: #101211;
+  --bg-glow: rgba(82, 183, 136, 0.12);
+  --ink: #ece8df;
+  --muted: #a39c8f;
+  --line: #2d322e;
+  --card: #1c201e;
+  --input-bg: #151816;
+  --soft-bg: rgba(28, 32, 30, 0.85);
+  --accent: #52b788;
+  --accent-ink: #0d1612;
+  --accent-tint: rgba(82, 183, 136, 0.12);
+  --accent-tint-strong: rgba(82, 183, 136, 0.22);
+  --ok: #5ec28c;
+  --ok-line: #2b5941;
+  --warn: #e0b050;
+  --warn-line: #5f4b22;
+  --danger: #e27878;
+  --danger-line: #613131;
+  --empty-day: rgba(255, 255, 255, 0.025);
+  --mark-drive: #5ec28c;
+  --mark-charge: #63a4e8;
+  --chart-grid: rgba(163, 156, 143, 0.22);
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
   font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   background:
-    radial-gradient(1200px 500px at 10% -10%, #e7f0ea 0%, transparent 55%),
-    linear-gradient(180deg, #f7f3eb 0%, var(--bg) 40%, #ebe4d7 100%);
+    radial-gradient(1200px 500px at 10% -10%, var(--bg-glow) 0%, transparent 55%),
+    linear-gradient(180deg, var(--bg-top) 0%, var(--bg) 40%, var(--bg-bottom) 100%);
   color: var(--ink);
   min-height: 100vh;
 }
@@ -246,12 +346,43 @@ main {
   padding: 2.5rem 0 4rem;
 }
 main.narrow { width: min(560px, calc(100% - 2rem)); }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 0 0.35rem;
+}
 .brand {
   font-size: clamp(2.2rem, 5.5vw, 3.4rem);
   letter-spacing: -0.03em;
-  margin: 0 0 0.35rem;
+  margin: 0;
   color: var(--accent);
   line-height: 1;
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.68rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.theme-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.theme-icon {
+  display: inline-flex;
+  align-items: center;
 }
 .lede { margin: 0 0 1.25rem; color: var(--muted); font-size: 1.05rem; }
 .nav { margin: 0 0 1.25rem; font-size: 0.95rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.75rem 1.1rem; }
@@ -281,9 +412,9 @@ main.narrow { width: min(560px, calc(100% - 2rem)); }
   background: var(--card);
   font-size: 0.85rem;
 }
-.pill.ok { color: var(--ok); border-color: #b7d7c4; }
-.pill.warn { color: var(--warn); border-color: #e2d1a4; }
-.pill.err { color: var(--danger); border-color: #e0b4b4; }
+.pill.ok { color: var(--ok); border-color: var(--ok-line); }
+.pill.warn { color: var(--warn); border-color: var(--warn-line); }
+.pill.err { color: var(--danger); border-color: var(--danger-line); }
 .meta { color: var(--muted); font-size: 0.95rem; }
 h2 { font-size: 1.35rem; margin: 0 0 0.75rem; letter-spacing: -0.02em; }
 table {
@@ -310,7 +441,7 @@ tr:last-child td { border-bottom: 0; }
 .empty {
   padding: 1.25rem;
   border: 1px dashed var(--line);
-  background: rgba(255,253,248,0.7);
+  background: var(--soft-bg);
   color: var(--muted);
 }
 .num { font-variant-numeric: tabular-nums; }
@@ -326,9 +457,14 @@ input[type="text"] {
   width: 100%;
   padding: 0.7rem 0.75rem;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--input-bg);
+  color: var(--ink);
   font: inherit;
   font-size: 1.15rem;
+}
+input::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
 }
 .otp input {
   font-size: 1.6rem;
@@ -345,7 +481,7 @@ button, .btn {
   appearance: none;
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #f7f3eb;
+  color: var(--accent-ink);
   font: inherit;
   font-size: 1rem;
   padding: 0.65rem 1.1rem;
@@ -361,10 +497,10 @@ button.secondary, .btn.secondary {
   margin: 0 0 1rem;
   padding: 0.7rem 0.8rem;
   border: 1px solid var(--line);
-  background: rgba(255,253,248,0.85);
+  background: var(--soft-bg);
 }
-.msg.err { border-color: #e0b4b4; color: var(--danger); }
-.msg.ok { border-color: #b7d7c4; color: var(--ok); }
+.msg.err { border-color: var(--danger-line); color: var(--danger); }
+.msg.ok { border-color: var(--ok-line); color: var(--ok); }
 .hint { color: var(--muted); font-size: 0.92rem; margin: 0.75rem 0 0; }
 .price-form, .kwh-form, .temp-form {
   display: flex;

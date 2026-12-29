@@ -354,6 +354,7 @@ header('Cache-Control: no-store');
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= meb_h($pageTitle) ?></title>
+  <?= meb_ui_theme_init_script() ?>
   <style>
     <?= meb_ui_shared_css() ?>
     main { width: min(720px, calc(100% - 2rem)); }
@@ -427,7 +428,7 @@ header('Cache-Control: no-store');
 </head>
 <body>
 <main>
-  <h1 class="brand"><?= meb_h($appName) ?></h1>
+  <?= meb_ui_brand_bar($appName) ?>
   <?= meb_ui_nav('trips.php') ?>
 
   <?php if ($error !== ''): ?>
@@ -681,7 +682,24 @@ header('Cache-Control: no-store');
   const consTemp = <?= json_encode($consTempPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;
   const distTemp = <?= json_encode($distTempPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;
   const pie = <?= json_encode($piePayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG) ?>;
-  const muted = '#6b6458';
+  const readTheme = () => {
+    const cs = getComputedStyle(document.documentElement);
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const v = (name, fb) => (cs.getPropertyValue(name) || '').trim() || fb;
+    return {
+      isDark,
+      ink: v('--ink', isDark ? '#ece8df' : '#1c1a16'),
+      muted: v('--muted', isDark ? '#a39c8f' : '#6b6458'),
+      line: v('--line', isDark ? '#2d322e' : '#d7d0c3'),
+      card: v('--card', isDark ? '#1c201e' : '#fffdf8'),
+      grid: v('--chart-grid', isDark ? 'rgba(163,156,143,0.22)' : 'rgba(107,100,88,0.25)'),
+      consAxis: isDark ? '#52b788' : '#3d8c7a',
+      tempAxis: isDark ? '#f08a65' : '#b84a39',
+      tempTitle: isDark ? '#f29370' : '#d95f36',
+    };
+  };
+  let theme = readTheme();
+  const chartEntries = [];
   const palette = [
     '#5f8f6a', '#4a7c9b', '#c27d38', '#8b5a7c', '#b84a39',
     '#3d8c7a', '#d4a843', '#6b6458', '#7a9a5a', '#5b6ca8',
@@ -771,7 +789,7 @@ header('Cache-Control: no-store');
       ];
     }
 
-    new Chart(el, {
+    const chart = new Chart(el, {
       data: { labels, datasets },
       options: {
         responsive: true,
@@ -782,7 +800,7 @@ header('Cache-Control: no-store');
             display: true,
             position: 'top',
             labels: {
-              color: '#1c1a16',
+              color: theme.ink,
               boxWidth: 10,
               padding: 10,
               font: { size: 11 },
@@ -825,20 +843,20 @@ header('Cache-Control: no-store');
           x: {
             stacked: isStacked,
             grid: { display: false },
-            ticks: { color: muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 16 },
-            border: { color: '#d7d0c3' },
+            ticks: { color: theme.muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 16 },
+            border: { color: theme.line },
           },
           y: {
             stacked: isStacked,
             beginAtZero: true,
             grace: '8%',
-            grid: { color: 'rgba(107,100,88,0.25)', borderDash: [4, 4] },
+            grid: { color: theme.grid, borderDash: [4, 4] },
             ticks: {
-              color: muted,
+              color: theme.muted,
               callback(v) { return fmt(v, cfg.decimals === 2 ? 1 : 0); },
             },
             border: { display: false },
-            title: { display: true, text: cfg.unit, color: muted, font: { size: 12 } },
+            title: { display: true, text: cfg.unit, color: theme.muted, font: { size: 12 } },
           },
         },
         onClick(_evt, elements) {
@@ -848,12 +866,13 @@ header('Cache-Control: no-store');
         },
       },
     });
+    chartEntries.push({ chart, kind: 'bar', isStacked });
   });
 
   if (consTemp) {
     const ctEl = document.getElementById('consTempChart');
     if (ctEl) {
-      new Chart(ctEl, {
+      const chart = new Chart(ctEl, {
         data: {
           labels: consTemp.labels,
           datasets: [
@@ -893,7 +912,7 @@ header('Cache-Control: no-store');
             legend: {
               display: true,
               position: 'top',
-              labels: { color: '#1c1a16', boxWidth: 12, padding: 10, font: { size: 11 } },
+              labels: { color: theme.ink, boxWidth: 12, padding: 10, font: { size: 11 } },
             },
             tooltip: {
               callbacks: {
@@ -910,27 +929,27 @@ header('Cache-Control: no-store');
           scales: {
             x: {
               grid: { display: false },
-              ticks: { color: muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 16 },
-              border: { color: '#d7d0c3' },
+              ticks: { color: theme.muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 16 },
+              border: { color: theme.line },
             },
             y: {
               type: 'linear',
               position: 'left',
               beginAtZero: true,
               grace: '10%',
-              grid: { color: 'rgba(107,100,88,0.25)', borderDash: [4, 4] },
-              ticks: { color: muted, callback(v) { return fmt(v, 0); } },
+              grid: { color: theme.grid, borderDash: [4, 4] },
+              ticks: { color: theme.muted, callback(v) { return fmt(v, 0); } },
               border: { display: false },
-              title: { display: true, text: 'kWh/100 km', color: '#3d8c7a', font: { size: 12 } },
+              title: { display: true, text: 'kWh/100 km', color: theme.consAxis, font: { size: 12 } },
             },
             y1: {
               type: 'linear',
               position: 'right',
               grace: '12%',
               grid: { drawOnChartArea: false },
-              ticks: { color: '#b84a39', callback(v) { return fmt(v, 0) + ' °C'; } },
+              ticks: { color: theme.tempAxis, callback(v) { return fmt(v, 0) + ' °C'; } },
               border: { display: false },
-              title: { display: true, text: '°C', color: '#d95f36', font: { size: 12 } },
+              title: { display: true, text: '°C', color: theme.tempTitle, font: { size: 12 } },
             },
           },
           onClick(_evt, elements) {
@@ -940,13 +959,14 @@ header('Cache-Control: no-store');
           },
         },
       });
+      chartEntries.push({ chart, kind: 'consTemp' });
     }
   }
 
   if (distTemp) {
     const dtEl = document.getElementById('distTempChart');
     if (dtEl) {
-      new Chart(dtEl, {
+      const chart = new Chart(dtEl, {
         type: 'bar',
         data: {
           labels: distTemp.labels,
@@ -983,7 +1003,7 @@ header('Cache-Control: no-store');
             legend: {
               display: true,
               position: 'top',
-              labels: { color: '#1c1a16', boxWidth: 12, padding: 12, font: { size: 11 } },
+              labels: { color: theme.ink, boxWidth: 12, padding: 12, font: { size: 11 } },
             },
             tooltip: {
               callbacks: {
@@ -1020,21 +1040,22 @@ header('Cache-Control: no-store');
           scales: {
             x: {
               grid: { display: false },
-              ticks: { color: muted, maxRotation: 0, autoSkip: false },
-              border: { color: '#d7d0c3' },
-              title: { display: true, text: i18n.tempAxis, color: muted, font: { size: 12 } },
+              ticks: { color: theme.muted, maxRotation: 0, autoSkip: false },
+              border: { color: theme.line },
+              title: { display: true, text: i18n.tempAxis, color: theme.muted, font: { size: 12 } },
             },
             y: {
               beginAtZero: true,
               grace: '10%',
-              grid: { color: 'rgba(107,100,88,0.25)', borderDash: [4, 4] },
-              ticks: { color: muted, callback(v) { return fmt(v, 0); } },
+              grid: { color: theme.grid, borderDash: [4, 4] },
+              ticks: { color: theme.muted, callback(v) { return fmt(v, 0); } },
               border: { display: false },
-              title: { display: true, text: 'kWh/100 km', color: muted, font: { size: 12 } },
+              title: { display: true, text: 'kWh/100 km', color: theme.muted, font: { size: 12 } },
             },
           },
         },
       });
+      chartEntries.push({ chart, kind: 'distTemp' });
     }
   }
 
@@ -1042,14 +1063,14 @@ header('Cache-Control: no-store');
     const pieEl = document.getElementById('pricePieChart');
     if (pieEl) {
       const colors = pie.values.map((_, i) => palette[i % palette.length]);
-      new Chart(pieEl, {
+      const chart = new Chart(pieEl, {
         type: 'pie',
         data: {
           labels: pie.labels,
           datasets: [{
             data: pie.values.map(Number),
             backgroundColor: colors,
-            borderColor: '#ffffff',
+            borderColor: theme.card,
             borderWidth: 2,
           }],
         },
@@ -1059,7 +1080,7 @@ header('Cache-Control: no-store');
           plugins: {
             legend: {
               position: 'bottom',
-              labels: { color: '#1c1a16', boxWidth: 12, padding: 12 },
+              labels: { color: theme.ink, boxWidth: 12, padding: 12 },
             },
             tooltip: {
               callbacks: {
@@ -1075,8 +1096,39 @@ header('Cache-Control: no-store');
           },
         },
       });
+      chartEntries.push({ chart, kind: 'pie' });
     }
   }
+
+  window.addEventListener('meb:themechange', () => {
+    theme = readTheme();
+    chartEntries.forEach(({ chart, kind }) => {
+      const opts = chart.options;
+      if (opts.plugins && opts.plugins.legend && opts.plugins.legend.labels) {
+        opts.plugins.legend.labels.color = theme.ink;
+      }
+      if (opts.scales) {
+        if (opts.scales.x) {
+          if (opts.scales.x.ticks) opts.scales.x.ticks.color = theme.muted;
+          if (opts.scales.x.border) opts.scales.x.border.color = theme.line;
+          if (opts.scales.x.title) opts.scales.x.title.color = theme.muted;
+        }
+        if (opts.scales.y) {
+          if (opts.scales.y.ticks) opts.scales.y.ticks.color = theme.muted;
+          if (opts.scales.y.grid) opts.scales.y.grid.color = theme.grid;
+          if (opts.scales.y.title) opts.scales.y.title.color = kind === 'consTemp' ? theme.consAxis : theme.muted;
+        }
+        if (opts.scales.y1) {
+          if (opts.scales.y1.ticks) opts.scales.y1.ticks.color = theme.tempAxis;
+          if (opts.scales.y1.title) opts.scales.y1.title.color = theme.tempTitle;
+        }
+      }
+      if (kind === 'pie' && chart.data.datasets[0]) {
+        chart.data.datasets[0].borderColor = theme.card;
+      }
+      chart.update('none');
+    });
+  });
 })();
 </script>
 <?php endif; ?>

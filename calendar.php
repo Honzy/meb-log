@@ -144,6 +144,7 @@ $batteryCapLabel = rtrim(rtrim(number_format($batteryCap, 1, '.', ''), '0'), '.'
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= meb_h($pageTitle) ?></title>
+  <?= meb_ui_theme_init_script() ?>
   <style>
     <?= meb_ui_shared_css() ?>
     main { width: min(640px, calc(100% - 2rem)); }
@@ -201,7 +202,7 @@ $batteryCapLabel = rtrim(rtrim(number_format($batteryCap, 1, '.', ''), '0'), '.'
       border-top: 1px solid var(--line);
       position: relative;
     }
-    .calendar td.day.empty { background: rgba(0,0,0,0.015); }
+    .calendar td.day.empty { background: var(--empty-day); }
     .day-num {
       display: block;
       font-variant-numeric: tabular-nums;
@@ -222,8 +223,8 @@ $batteryCapLabel = rtrim(rtrim(number_format($batteryCap, 1, '.', ''), '0'), '.'
       color: inherit;
       text-decoration: none;
     }
-    .day-link:hover { background: rgba(15, 76, 58, 0.07); }
-    .calendar td.day.selected { background: rgba(15, 76, 58, 0.12); outline: 2px solid var(--accent); outline-offset: -2px; }
+    .day-link:hover { background: var(--accent-tint); }
+    .calendar td.day.selected { background: var(--accent-tint-strong); outline: 2px solid var(--accent); outline-offset: -2px; }
     .mark {
       width: 0;
       height: 0;
@@ -231,13 +232,13 @@ $batteryCapLabel = rtrim(rtrim(number_format($batteryCap, 1, '.', ''), '0'), '.'
     }
     .mark.drive {
       border-width: 0 0 0.55rem 0.55rem;
-      border-color: transparent transparent #3d9a4a transparent;
+      border-color: transparent transparent var(--mark-drive) transparent;
     }
     .mark.charge {
       width: 0.5rem;
       height: 0.5rem;
       border-radius: 0.08rem;
-      background: #3b82c4;
+      background: var(--mark-charge);
       border: 0;
     }
     .legend {
@@ -289,7 +290,7 @@ $batteryCapLabel = rtrim(rtrim(number_format($batteryCap, 1, '.', ''), '0'), '.'
 </head>
 <body>
 <main>
-  <h1 class="brand"><?= meb_h($appName) ?></h1>
+  <?= meb_ui_brand_bar($appName) ?>
   <?= meb_ui_nav('calendar.php') ?>
 
   <?php if ($error !== ''): ?>

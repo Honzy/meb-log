@@ -114,6 +114,7 @@ header('Cache-Control: no-store');
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= meb_h($pageTitle) ?></title>
+  <?= meb_ui_theme_init_script() ?>
   <style>
     <?= meb_ui_shared_css() ?>
     .import-field { margin-bottom: 1rem; }
@@ -121,9 +122,10 @@ header('Cache-Control: no-store');
       width: 100%;
       padding: 0.55rem 0.65rem;
       font-size: 0.9rem;
-      border: 1px dashed var(--border);
+      border: 1px dashed var(--line);
       border-radius: 6px;
-      background: #fff;
+      background: var(--input-bg);
+      color: var(--ink);
     }
     .import-group { margin: 1.1rem 0; }
     .import-group-title {
@@ -162,7 +164,7 @@ header('Cache-Control: no-store');
 </head>
 <body>
 <main class="narrow">
-  <h1 class="brand"><?= meb_h($appName) ?></h1>
+  <?= meb_ui_brand_bar($appName) ?>
   <?= meb_ui_nav('import.php') ?>
   <p class="lede"><?= meb_h(meb_t('import.lede')) ?></p>
 

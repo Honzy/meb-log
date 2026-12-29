@@ -38,6 +38,11 @@ return [
     'nav.import' => 'Import',
     'nav.logout' => 'Log out',
 
+    'theme.dark' => 'Dark',
+    'theme.light' => 'Light',
+    'theme.switch_to_dark' => 'Switch to dark mode',
+    'theme.switch_to_light' => 'Switch to light mode',
+
     'auth.wrong_password' => 'Incorrect password.',
     'auth.rate_limited' => 'Too many failed attempts — please try again in a few minutes.',
     'auth.lede' => 'Private dashboard — enter password to continue.',

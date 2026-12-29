@@ -36,7 +36,13 @@ Instructions for AI coding assistants working on **meb-log**, a self-hosted PHP 
 
 ## Conventions
 
+- **Git workflow**:
+  - **Default target branch is `dev`**: commit and push all changes to `dev` unless the user explicitly instructs otherwise (e.g. merging/pushing to `main`).
+  - Pushing to `dev` runs CI and (when configured) deploys to the staging/testing site for user review before merging into `main`.
 - **Code & docs language**: write new code, identifiers, public documentation, and commit messages in **English**.
+- **UI & Theming**:
+  - Every UI page must include `meb_ui_theme_init_script()` in `<head>` and `meb_ui_brand_bar($appName)` at the top of `<main>` so the light/dark mode toggle (`localStorage` key `meb_theme`) works consistently without FOUC.
+  - Use CSS custom properties (`--bg`, `--card`, `--ink`, `--muted`, `--line`, `--accent`, etc.) instead of hardcoded light-only colors.
 - **Localization (`app/lang/`)**:
   - Never hardcode user-facing text, brand names (`meb_app_name()`), currencies (`meb_currency()`), or timezones (`meb_tz()` / `meb_timezone()`) in UI pages.
   - Use `meb_t()`, `meb_tp()` (for plurals), `meb_lang_list()`, and `meb_fmt_num()`.

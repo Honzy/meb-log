@@ -38,6 +38,11 @@ return [
     'nav.import' => 'Import',
     'nav.logout' => 'Abmelden',
 
+    'theme.dark' => 'Dunkel',
+    'theme.light' => 'Hell',
+    'theme.switch_to_dark' => 'Zum dunklen Modus wechseln',
+    'theme.switch_to_light' => 'Zum hellen Modus wechseln',
+
     'auth.wrong_password' => 'Falsches Passwort.',
     'auth.rate_limited' => 'Zu viele Fehlversuche — bitte in einigen Minuten erneut versuchen.',
     'auth.lede' => 'Privates Dashboard — bitte Passwort eingeben.',
