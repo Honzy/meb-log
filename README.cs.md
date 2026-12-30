@@ -17,6 +17,7 @@ Self-hosted PHP 8.3 aplikace pro záznam nabíjení, jízd a spotřeby elektromo
 - **Hodinová synchronizace počasí**: automaticky stahuje historické i aktuální hodinové teploty z [Open-Meteo](https://open-meteo.com/) pro nastavenou lokalitu.
 - **AI JSON export pouze pro čtení (`export.php`)**: tokenem chráněný JSON výstup (souhrn, měsíční statistiky, sloučené jízdy, nabíjecí sessions) bez VIN a GPS, připravený pro analýzu v AI asistentech.
 - **Upozornění na odpojení**: volitelná e-mailová notifikace přes SMTP (odešle se jednou za výpadek), když session We Connect vyžaduje nové přihlášení.
+- **Import historie z Tronity (`import.php` / CLI)**: import historických nabíjení a jízd z `.xlsx` bez externích knihoven (viz [`doc/tronity.cs.md`](doc/tronity.cs.md)).
 - **Vícejazyčné rozhraní**: angličtina (`en`), čeština (`cs`) a němčina (`de`) v `app/lang/`, volí se v `config.php`.
 
 ## Ukázky obrazovek
@@ -73,7 +74,12 @@ php cron.php --otp 123456           # Dokončení ověření e-mailového OTP k�
 php cron.php                        # Jedno stažení stavu auta + periodická synchronizace počasí
 php cron.php --weather-sync         # Přírůstková synchronizace počasí z Open-Meteo
 php cron.php --weather-sync --full  # Kompletní zpětné stažení historie počasí
+php cron.php --import-tronity --charges=Charges.xlsx --trips=Trips.xlsx --dry-run
 ```
+
+## Import historie z Tronity
+
+Historická nabíjení a jízdy exportované z Tronity (`.xlsx`) lze bezpečně naimportovat přes web (`import.php`) nebo CLI (`cron.php --import-tronity`) bez přepsání stávajících živých dat. Podrobný návod najdeš v [`doc/tronity.cs.md`](doc/tronity.cs.md).
 
 ## Počasí a venkovní teplota (volitelné)
 

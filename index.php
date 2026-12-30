@@ -66,13 +66,14 @@ header('Cache-Control: no-store');
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title><?= meb_h($pageTitle) ?></title>
+  <?= meb_ui_theme_init_script() ?>
   <style>
     <?= meb_ui_shared_css() ?>
   </style>
 </head>
 <body>
 <main>
-  <h1 class="brand"><?= meb_h($appName) ?></h1>
+  <?= meb_ui_brand_bar($appName) ?>
   <?= meb_ui_nav('index.php') ?>
   <p class="lede"><?= meb_h(meb_t('index.lede', [
       'price' => (string) $defaultPrice,

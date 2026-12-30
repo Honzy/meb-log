@@ -21,7 +21,12 @@
         "php": ">=8.3",
         "ext-curl": "*",
         "ext-json": "*",
-        "ext-mysqli": "*"
+        "ext-mysqli": "*",
+        "ext-simplexml": "*",
+        "ext-zlib": "*"
+    },
+    "suggest": {
+        "ext-zip": "Faster .xlsx parsing for Tronity imports (pure-PHP ZIP fallback included)"
     },
     "scripts": {
         "lint": "@php -r \"foreach (array_merge(glob('*.php') ?: [], glob('app/lang/*.php') ?: []) as \\$f) { passthru(PHP_BINARY . ' -l ' . escapeshellarg(\\$f), \\$rc); if (\\$rc !== 0) { exit(\\$rc); } }\"",

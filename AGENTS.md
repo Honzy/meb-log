@@ -21,7 +21,8 @@ Instructions for AI coding assistants working on **meb-log**, a self-hosted PHP 
 | `vw_portal.php` | VW portal HTTP client, domain-isolated cookie jar, OTP flow, vehicle poller. |
 | `meb_ui.php` | Shared session auth (`ui_password`), CSRF protection, CSS, and navigation. |
 | `meb_mail.php` | Minimal SMTPS (port 465) plain-text alert client. |
-| `cron.php` | CLI & token/IP-gated HTTP entrypoint (`--self-test`, `--login`, `--otp`, `--weather-sync`). |
+| `meb_tronity.php` | Zero-dependency Tronity `.xlsx` parser & idempotent DB importer. |
+| `cron.php` | CLI & token/IP-gated HTTP entrypoint (`--self-test`, `--login`, `--otp`, `--weather-sync`, `--import-tronity`). |
 | `index.php` | Overview: latest snapshot, most recent driving day trips (linking to `calendar.php`), and latest 5 charging sessions. |
 | `sessions.php` | Full paginated charging sessions list with manual kWh & electricity price editing. |
 | `login.php` | Web wizard for We Connect login and email OTP verification. |
@@ -29,12 +30,19 @@ Instructions for AI coding assistants working on **meb-log**, a self-hosted PHP 
 | `trips.php` | Chart.js dashboards (distance, consumption vs. temp, distance × temp, cost/100 km, spend, price tiers). |
 | `calendar.php` | Monthly driving/charging calendar and daily trip/charge breakdown. |
 | `logs.php` | Latest 100 cron log entries (paginated by 10). |
+| `import.php` | Web UI for previewing and importing Tronity `Charges.xlsx` and `Trips.xlsx` exports. |
 | `export.php` | Read-only JSON export endpoint (`?token=` or `Authorization: Bearer`). |
 | `app/lang/{en,cs,de}.php` | Language packs (flat PHP arrays; configured via `lang` in `config.php`). |
 
 ## Conventions
 
+- **Git workflow**:
+  - **Default target branch is `dev`**: commit and push all changes to `dev` unless the user explicitly instructs otherwise (e.g. merging/pushing to `main`).
+  - Pushing to `dev` runs CI and (when configured) deploys to the staging/testing site for user review before merging into `main`.
 - **Code & docs language**: write new code, identifiers, public documentation, and commit messages in **English**.
+- **UI & Theming**:
+  - Every UI page must include `meb_ui_theme_init_script()` in `<head>` and `meb_ui_brand_bar($appName)` at the top of `<main>` so the light/dark mode toggle (`localStorage` key `meb_theme`) works consistently without FOUC.
+  - Use CSS custom properties (`--bg`, `--card`, `--ink`, `--muted`, `--line`, `--accent`, etc.) instead of hardcoded light-only colors.
 - **Localization (`app/lang/`)**:
   - Never hardcode user-facing text, brand names (`meb_app_name()`), currencies (`meb_currency()`), or timezones (`meb_tz()` / `meb_timezone()`) in UI pages.
   - Use `meb_t()`, `meb_tp()` (for plurals), `meb_lang_list()`, and `meb_fmt_num()`.
