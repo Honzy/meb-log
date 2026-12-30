@@ -6,7 +6,9 @@ MEB Log obsahuje oficiální importér historických nabíjení a jízd exportov
 
 ## 1. Export Excel souborů z Tronity
 
-1. Přihlas se na **[app.tronity.io](https://app.tronity.io/)**.
+> **Důležité:** Před exportem přepni rozhraní Tronity do **angličtiny (English)**. Importér rozpoznává anglické popisky sloupců (např. `Start Date`, `End Date`, `Charged (kWh)`, `Start`, `End`, `Distance (km)`, `Odometer (km)`), takže export v jiném jazyce nebude rozpoznán.
+
+1. Přihlas se na **[app.tronity.io](https://app.tronity.io/)** a ujisti se, že máš jazyk rozhraní nastavený na **English**.
 2. Exportuj **jízdy (Trips)**:
    - Otevři **[app.tronity.io/trips](https://app.tronity.io/trips)**.
    - Nastav rozsah dat **From** / **To** pro celé období, které chceš importovat.

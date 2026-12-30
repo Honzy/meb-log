@@ -6,7 +6,9 @@ MEB Log includes an official, zero-dependency importer for historical charging s
 
 ## 1. Export Excel Files from Tronity
 
-1. Sign in to **[app.tronity.io](https://app.tronity.io/)**.
+> **Important:** Before exporting, switch the Tronity web interface language to **English**. The importer matches the English column headers (e.g. `Start Date`, `End Date`, `Charged (kWh)`, `Start`, `End`, `Distance (km)`, `Odometer (km)`), so exports generated in other languages will not be recognized.
+
+1. Sign in to **[app.tronity.io](https://app.tronity.io/)** and make sure the interface language is set to **English**.
 2. Export **Trips**:
    - Open **[app.tronity.io/trips](https://app.tronity.io/trips)**.
    - Set the **From** / **To** date range to cover the history you want to import.

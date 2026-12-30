@@ -6,7 +6,9 @@ MEB Log enthält einen offiziellen, abhängigkeitsfreien Importer für historisc
 
 ## 1. Excel-Dateien aus Tronity exportieren
 
-1. Bei **[app.tronity.io](https://app.tronity.io/)** anmelden.
+> **Wichtig:** Stelle die Sprache der Tronity-Weboberfläche vor dem Export auf **Englisch (English)** um. Der Importer erwartet die englischen Spaltenüberschriften (z. B. `Start Date`, `End Date`, `Charged (kWh)`, `Start`, `End`, `Distance (km)`, `Odometer (km)`); Exporte in anderen Sprachen werden nicht erkannt.
+
+1. Bei **[app.tronity.io](https://app.tronity.io/)** anmelden und sicherstellen, dass als Sprache **English** eingestellt ist.
 2. **Fahrten (Trips)** exportieren:
    - **[app.tronity.io/trips](https://app.tronity.io/trips)** öffnen.
    - Den Zeitraum **From** / **To** für die gewünschte Historie einstellen.
