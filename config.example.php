@@ -63,6 +63,9 @@ return [
         'password' => '',
         // Leave empty to auto-detect the first vehicle in your account.
         'vin' => '',
+        // Optional VW portal backend cluster override (e.g. 'wcar', 'mod5', 'mbb').
+        // Leave empty to auto-detect from vehicle relations with automatic fallback (wcar -> mod5 -> mbb).
+        'gdc' => '',
         // Usable (net) battery capacity in kWh (e.g. 77.0 or 86.0).
         'battery_capacity_kwh' => 77.0,
         // Default electricity price for newly detected charging sessions.

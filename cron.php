@@ -8,6 +8,7 @@ declare(strict_types=1);
  *   php cron.php --self-test
  *   php cron.php --login
  *   php cron.php --otp 123456
+ *   php cron.php --probe
  *   php cron.php --weather-sync [--full]
  *   php cron.php --import-tronity --charges=Charges.xlsx --trips=Trips.xlsx [--dry-run] [--before=YYYY-MM-DD] [--all] [--import-weather] [--vin=...]
  *   https://your-domain.example/cron.php?token=...
@@ -23,6 +24,16 @@ if ($isCli) {
     foreach ($argvList as $i => $arg) {
         if ($arg === '--self-test') {
             exit(meb_run_self_test());
+        }
+        if ($arg === '--probe') {
+            try {
+                meb_ensure_schema();
+                echo json_encode(vw_portal_probe_endpoints(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                exit(0);
+            } catch (Throwable $e) {
+                fwrite(STDERR, $e->getMessage() . "\n");
+                exit(1);
+            }
         }
         if ($arg === '--import-tronity') {
             require_once __DIR__ . '/meb_tronity.php';
