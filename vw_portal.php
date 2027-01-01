@@ -562,6 +562,12 @@ function vw_portal_begin_login(
                 }
             }
         }
+        // Skip VW advertising opt-in page (/hooks/data-clean-room -> "Not now" /skip link)
+        $cleanRoomSkip = vw_portal_data_clean_room_skip_url($res['url'], $html);
+        if ($cleanRoomSkip !== null) {
+            $url = $cleanRoomSkip;
+            continue;
+        }
         throw new RuntimeException(meb_t('vw.unexpected_login_page', ['detail' => vw_portal_describe_unexpected($res)]));
     }
 
@@ -779,6 +785,12 @@ function vw_portal_submit_otp(string $code): array
                 continue;
             }
         }
+        // Skip VW advertising opt-in page (/hooks/data-clean-room -> "Not now" /skip link)
+        $cleanRoomSkip = vw_portal_data_clean_room_skip_url($hop['url'], $hop['body']);
+        if ($cleanRoomSkip !== null) {
+            $next = $cleanRoomSkip;
+            continue;
+        }
         if (vw_portal_is_portal_landing($hop['url']) || str_contains($hop['url'], 'myvolkswagen')) {
             vw_portal_save_cookies($cookies);
             return ['status' => 'ok', 'message' => meb_t('vw.otp_ok')];
@@ -789,6 +801,29 @@ function vw_portal_submit_otp(string $code): array
         throw new RuntimeException(meb_t('vw.unexpected_after_otp', ['detail' => vw_portal_describe_unexpected($hop)]));
     }
     throw new RuntimeException(meb_t('vw.too_many_redirects'));
+}
+
+/**
+ * Extracts the "Not now" (/skip) link from VW's advertising opt-in page (/hooks/data-clean-room).
+ * Never returns the /accept link.
+ */
+function vw_portal_data_clean_room_skip_url(string $url, string $html): ?string
+{
+    $path = rtrim((string) (parse_url($url, PHP_URL_PATH) ?? ''), '/');
+    if (!str_ends_with($path, '/hooks/data-clean-room')) {
+        return null;
+    }
+    if (!preg_match_all('/<a\b[^>]*\bhref=(["\'])([^"\']+)\1/i', $html, $matches)) {
+        return null;
+    }
+    foreach ($matches[2] as $rawHref) {
+        $href = html_entity_decode($rawHref, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $hrefPath = rtrim((string) (parse_url($href, PHP_URL_PATH) ?? ''), '/');
+        if (str_ends_with($hrefPath, '/hooks/data-clean-room/skip')) {
+            return vw_portal_abs($url, $href);
+        }
+    }
+    return null;
 }
 
 /**

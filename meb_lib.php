@@ -5670,5 +5670,17 @@ function meb_run_self_test(): int
         && vw_portal_parse_measurements_odometer([]) === null
     );
 
+    $dcrUrl = 'https://consent.vwgroup.io/hooks/data-clean-room?session=s1&state=st';
+    $dcrHtml = '<html><body><h1>Personalised advertising</h1>'
+        . '<a href="/hooks/data-clean-room/accept?session=s1&amp;state=st">Consent</a>'
+        . '<a href="/hooks/data-clean-room/skip?session=s1&amp;state=st">Not now</a>'
+        . '</body></html>';
+    $ok(
+        'vw_portal_data_clean_room_skip_url picks only /skip link on data-clean-room page',
+        vw_portal_data_clean_room_skip_url($dcrUrl, $dcrHtml) === 'https://consent.vwgroup.io/hooks/data-clean-room/skip?session=s1&state=st'
+        && vw_portal_data_clean_room_skip_url('https://www.volkswagen.de/de/myvolkswagen.html', $dcrHtml) === null
+        && vw_portal_data_clean_room_skip_url($dcrUrl, '<a href="/hooks/data-clean-room/accept?state=st">Consent</a>') === null
+    );
+
     return $failed === 0 ? 0 : 1;
 }
