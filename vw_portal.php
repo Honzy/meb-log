@@ -562,6 +562,12 @@ function vw_portal_begin_login(
                 }
             }
         }
+        // Skip VW advertising opt-in page (/hooks/data-clean-room -> "Not now" /skip link)
+        $cleanRoomSkip = vw_portal_data_clean_room_skip_url($res['url'], $html);
+        if ($cleanRoomSkip !== null) {
+            $url = $cleanRoomSkip;
+            continue;
+        }
         throw new RuntimeException(meb_t('vw.unexpected_login_page', ['detail' => vw_portal_describe_unexpected($res)]));
     }
 
@@ -779,6 +785,12 @@ function vw_portal_submit_otp(string $code): array
                 continue;
             }
         }
+        // Skip VW advertising opt-in page (/hooks/data-clean-room -> "Not now" /skip link)
+        $cleanRoomSkip = vw_portal_data_clean_room_skip_url($hop['url'], $hop['body']);
+        if ($cleanRoomSkip !== null) {
+            $next = $cleanRoomSkip;
+            continue;
+        }
         if (vw_portal_is_portal_landing($hop['url']) || str_contains($hop['url'], 'myvolkswagen')) {
             vw_portal_save_cookies($cookies);
             return ['status' => 'ok', 'message' => meb_t('vw.otp_ok')];
@@ -789,6 +801,29 @@ function vw_portal_submit_otp(string $code): array
         throw new RuntimeException(meb_t('vw.unexpected_after_otp', ['detail' => vw_portal_describe_unexpected($hop)]));
     }
     throw new RuntimeException(meb_t('vw.too_many_redirects'));
+}
+
+/**
+ * Extracts the "Not now" (/skip) link from VW's advertising opt-in page (/hooks/data-clean-room).
+ * Never returns the /accept link.
+ */
+function vw_portal_data_clean_room_skip_url(string $url, string $html): ?string
+{
+    $path = rtrim((string) (parse_url($url, PHP_URL_PATH) ?? ''), '/');
+    if (!str_ends_with($path, '/hooks/data-clean-room')) {
+        return null;
+    }
+    if (!preg_match_all('/<a\b[^>]*\bhref=(["\'])([^"\']+)\1/i', $html, $matches)) {
+        return null;
+    }
+    foreach ($matches[2] as $rawHref) {
+        $href = html_entity_decode($rawHref, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $hrefPath = rtrim((string) (parse_url($href, PHP_URL_PATH) ?? ''), '/');
+        if (str_ends_with($hrefPath, '/hooks/data-clean-room/skip')) {
+            return vw_portal_abs($url, $href);
+        }
+    }
+    return null;
 }
 
 /**
@@ -860,11 +895,34 @@ function vw_portal_handle_idk_page(string $url, string $html, array &$cookies): 
 }
 
 /**
+ * Refreshes the authproxy session once via the portal login flow and persists cookies.
+ *
  * @param list<array<string,string>> $cookies
- * @return array{status:int,body:string,cookies:list<array<string,string>>}
  */
-function vw_portal_api_get(string $path, array &$cookies, string $accept = 'application/json'): array
+function vw_portal_refresh_session(array &$cookies): void
 {
+    if (vw_portal_has_fresh_otp_pending()) {
+        throw new RuntimeException(meb_t('vw.waiting_for_otp'));
+    }
+    $begin = vw_portal_begin_login($cookies);
+    $cookies = $begin['cookies'];
+    if ($begin['status'] !== 'ok') {
+        throw new RuntimeException(meb_t('vw.relogin_requires_otp'));
+    }
+    vw_portal_save_cookies($cookies);
+}
+
+/**
+ * @param list<array<string,string>> $cookies
+ * @return array{status:int,body:string,cookies:list<array<string,string>>,relogged:bool}
+ */
+function vw_portal_api_get(
+    string $path,
+    array &$cookies,
+    string $accept = 'application/json',
+    bool $reloginOnVehicleStatus = true
+): array {
+    $relogged = false;
     $csrf = vw_portal_csrf($cookies);
     if ($csrf === null) {
         if (vw_portal_has_fresh_otp_pending()) {
@@ -876,6 +934,7 @@ function vw_portal_api_get(string $path, array &$cookies, string $accept = 'appl
         if ($begin['status'] !== 'ok') {
             throw new RuntimeException(meb_t('vw.session_expired_otp', ['detail' => $begin['message']]));
         }
+        $relogged = true;
         $csrf = vw_portal_csrf($cookies);
     }
     $res = vw_portal_request(VW_PORTAL . $path, $cookies, null, [
@@ -887,16 +946,11 @@ function vw_portal_api_get(string $path, array &$cookies, string $accept = 'appl
         'traceId' => bin2hex(random_bytes(16)),
     ], false);
 
-    if (in_array($res['status'], [401, 403, 412, 428], true) || ($res['location'] && str_contains((string) $res['location'], '/u/login'))) {
-        if (vw_portal_has_fresh_otp_pending()) {
-            throw new RuntimeException(meb_t('vw.waiting_for_otp'));
-        }
-        $begin = vw_portal_begin_login($cookies);
-        $cookies = $begin['cookies'];
-        if ($begin['status'] !== 'ok') {
-            throw new RuntimeException(meb_t('vw.relogin_requires_otp'));
-        }
-        vw_portal_save_cookies($cookies);
+    $loginRedirect = $res['location'] && str_contains((string) $res['location'], '/u/login');
+    $retryStatuses = $reloginOnVehicleStatus ? [401, 403, 412, 428] : [401];
+    if (in_array($res['status'], $retryStatuses, true) || $loginRedirect) {
+        vw_portal_refresh_session($cookies);
+        $relogged = true;
         $csrf = vw_portal_csrf($cookies);
         $res = vw_portal_request(VW_PORTAL . $path, $cookies, null, [
             'Accept' => $accept,
@@ -910,7 +964,158 @@ function vw_portal_api_get(string $path, array &$cookies, string $accept = 'appl
 
     $cookies = $res['cookies'];
     vw_portal_save_cookies($cookies);
-    return ['status' => $res['status'], 'body' => $res['body'], 'cookies' => $cookies];
+    return [
+        'status' => $res['status'],
+        'body' => $res['body'],
+        'cookies' => $cookies,
+        'relogged' => $relogged,
+    ];
+}
+
+/**
+ * Normalizes a VW authproxy GDC cluster name (accepts both "mod5" and "myvw-mod5-prod").
+ */
+function vw_portal_normalize_gdc(?string $value): ?string
+{
+    $raw = strtolower(trim((string) $value));
+    if ($raw === '') {
+        return null;
+    }
+    if (str_starts_with($raw, 'myvw-')) {
+        $raw = substr($raw, 5);
+    }
+    if (str_ends_with($raw, '-prod')) {
+        $raw = substr($raw, 0, -5);
+    }
+    $raw = trim($raw, '-');
+    if ($raw === '' || preg_match('/^[a-z0-9-]+$/', $raw) !== 1) {
+        return null;
+    }
+    return $raw;
+}
+
+/**
+ * Extracts a GDC cluster prefix from relation.vehicle.modBackend (e.g. "MBB_ODP" -> "mbb", "MOD5_..." -> "mod5").
+ */
+function vw_portal_gdc_from_mod_backend(?string $modBackend): ?string
+{
+    $mod = trim((string) $modBackend);
+    if ($mod === '') {
+        return null;
+    }
+    $prefix = explode('_', $mod, 2)[0];
+    return vw_portal_normalize_gdc($prefix);
+}
+
+/**
+ * Optional manual GDC override from config.php (weconnect.gdc).
+ *
+ * @param array<string,mixed>|null $cfg
+ */
+function vw_portal_configured_gdc(?array $cfg = null): ?string
+{
+    $wc = ($cfg ?? meb_config())['weconnect'] ?? [];
+    if (!is_array($wc) || !isset($wc['gdc'])) {
+        return null;
+    }
+    return vw_portal_normalize_gdc((string) $wc['gdc']);
+}
+
+/**
+ * Builds the deduplicated ordered list of GDC cluster candidates to probe for a vehicle.
+ *
+ * @return list<string>
+ */
+function vw_portal_gdc_candidates(?string $configured = null, ?string $cached = null, ?string $resolved = null): array
+{
+    $ordered = [];
+    foreach ([$configured, $cached, $resolved, 'wcar', 'mod5', 'mbb'] as $raw) {
+        $norm = vw_portal_normalize_gdc($raw);
+        if ($norm !== null && !in_array($norm, $ordered, true)) {
+            $ordered[] = $norm;
+        }
+    }
+    return $ordered;
+}
+
+function vw_portal_gdc_cache_file(): string
+{
+    return dirname(vw_portal_cookie_file()) . '/portal_gdc.json';
+}
+
+function vw_portal_gdc_cache_key(string $vin): string
+{
+    return hash('sha256', strtoupper(trim($vin)));
+}
+
+function vw_portal_load_cached_gdc(string $vin): ?string
+{
+    $file = vw_portal_gdc_cache_file();
+    if (!is_file($file)) {
+        return null;
+    }
+    $json = json_decode((string) file_get_contents($file), true);
+    if (!is_array($json)) {
+        return null;
+    }
+    $val = $json[vw_portal_gdc_cache_key($vin)] ?? null;
+    return is_string($val) ? vw_portal_normalize_gdc($val) : null;
+}
+
+function vw_portal_save_cached_gdc(string $vin, string $gdc): void
+{
+    $norm = vw_portal_normalize_gdc($gdc);
+    if ($norm === null) {
+        return;
+    }
+    $file = vw_portal_gdc_cache_file();
+    $map = [];
+    if (is_file($file)) {
+        $existing = json_decode((string) file_get_contents($file), true);
+        if (is_array($existing)) {
+            $map = $existing;
+        }
+    }
+    $key = vw_portal_gdc_cache_key($vin);
+    if (($map[$key] ?? null) === $norm) {
+        return;
+    }
+    $map[$key] = $norm;
+    meb_write_private_file($file, (string) json_encode($map, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+}
+
+/**
+ * Extracts integer odometer_km from the VCF measurements response shape.
+ *
+ * @param array<string,mixed> $json
+ */
+function vw_portal_parse_measurements_odometer(array $json): ?int
+{
+    $items = $json['data'] ?? null;
+    if (!is_array($items)) {
+        return null;
+    }
+    foreach ($items as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $props = $item['properties'] ?? null;
+        if (!is_array($props)) {
+            continue;
+        }
+        foreach ($props as $prop) {
+            if (!is_array($prop)) {
+                continue;
+            }
+            if (($prop['name'] ?? '') === 'odometer_km' && is_numeric($prop['value'] ?? null)) {
+                $odo = (int) round((float) $prop['value']);
+                if ($odo >= 0) {
+                    return $odo;
+                }
+            }
+        }
+    }
+    return null;
 }
 
 /**
@@ -929,66 +1134,239 @@ function vw_portal_list_vins(array &$cookies): array
     return array_values(array_unique($m[1] ?? []));
 }
 
-function vw_portal_resolve_gdc(string $vin, array &$cookies): string
+/**
+ * Fetches per-VIN relation metadata from myvw-vum-prod.
+ *
+ * @param list<array<string,string>> $cookies
+ * @return array{status:int,relation:array<string,mixed>,mod_backend:string,gdc:?string,relogged:bool}
+ */
+function vw_portal_fetch_relation(string $vin, array &$cookies, bool $reloginOnVehicleStatus = true): array
 {
     $res = vw_portal_api_get(
         '/app/authproxy/vw-de/proxy/v2/users/me/relations/' . rawurlencode($vin) . '?resourceHost=myvw-vum-prod',
-        $cookies
+        $cookies,
+        'application/json',
+        $reloginOnVehicleStatus
     );
-    $gdc = 'wcar';
+    $relation = [];
+    $mod = '';
     if ($res['status'] === 200) {
         $json = json_decode($res['body'], true);
-        $mod = (string) ($json['relation']['vehicle']['modBackend'] ?? '');
-        $prefix = explode('_', $mod, 2)[0];
-        if ($prefix !== '') {
-            $gdc = strtolower($prefix);
+        if (is_array($json)) {
+            $rel = $json['relation'] ?? null;
+            if (is_array($rel)) {
+                $relation = $rel;
+            }
+            $mod = (string) ($relation['vehicle']['modBackend'] ?? $json['vehicle']['modBackend'] ?? '');
         }
     }
-    return $gdc;
+    return [
+        'status' => (int) $res['status'],
+        'relation' => $relation,
+        'mod_backend' => $mod,
+        'gdc' => vw_portal_gdc_from_mod_backend($mod),
+        'relogged' => (bool) $res['relogged'],
+    ];
+}
+
+function vw_portal_resolve_gdc(string $vin, array &$cookies): string
+{
+    $configured = vw_portal_configured_gdc();
+    if ($configured !== null) {
+        return $configured;
+    }
+    $cached = vw_portal_load_cached_gdc($vin);
+    if ($cached !== null) {
+        return $cached;
+    }
+    $rel = vw_portal_fetch_relation($vin, $cookies);
+    return $rel['gdc'] ?? 'wcar';
 }
 
 /**
+ * Fetches live charging/battery status with automatic GDC fallback (e.g. wcar -> mod5 -> mbb for VW SW 6.x).
+ *
+ * @param list<array<string,string>> $cookies
  * @return array<string,mixed>
  */
-function vw_portal_charging(string $vin, array &$cookies): array
+function vw_portal_charging(string $vin, array &$cookies, ?string &$activeGdc = null): array
 {
-    $gdc = vw_portal_resolve_gdc($vin, $cookies);
-    $path = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
-        . '/charging/status?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod';
-    $res = vw_portal_api_get($path, $cookies, '*/*');
-    if ($res['status'] !== 200 && $gdc !== 'wcar') {
-        $path = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
-            . '/charging/status?gdc=myvw-wcar-prod&resourceHost=myvw-vcf-prod';
-        $res = vw_portal_api_get($path, $cookies, '*/*');
+    $configured = vw_portal_configured_gdc();
+    $cached = vw_portal_load_cached_gdc($vin);
+    $resolved = null;
+    $relationChecked = false;
+    $alreadyRelogged = false;
+
+    if ($configured === null && $cached === null) {
+        $rel = vw_portal_fetch_relation($vin, $cookies);
+        $resolved = $rel['gdc'];
+        $relationChecked = true;
+        $alreadyRelogged = $rel['relogged'];
     }
-    if ($res['status'] !== 200) {
-        throw new RuntimeException('charging HTTP ' . $res['status'] . ': ' . substr($res['body'], 0, 300));
+
+    $candidates = vw_portal_gdc_candidates($configured, $cached, $resolved);
+    $tried = [];
+    $triedBeforeRelogin = [];
+
+    $probeList = static function (array $gdcList) use (
+        $vin,
+        &$cookies,
+        &$alreadyRelogged,
+        &$tried,
+        &$triedBeforeRelogin,
+        &$activeGdc
+    ): ?array {
+        foreach ($gdcList as $gdc) {
+            $wasRelogged = $alreadyRelogged;
+            $path = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
+                . '/charging/status?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod';
+            // Defer relogin on 403/412/428 while probing clusters: 412 is the standard wrong-GDC error.
+            $res = vw_portal_api_get($path, $cookies, '*/*', false);
+            if ($res['relogged']) {
+                $alreadyRelogged = true;
+            } elseif (!$wasRelogged) {
+                $triedBeforeRelogin[] = $gdc;
+            }
+            $tried[$gdc] = $res;
+            if ($res['status'] === 200) {
+                $json = json_decode($res['body'], true);
+                if (!is_array($json)) {
+                    throw new RuntimeException(meb_t('vw.charging_invalid_json'));
+                }
+                vw_portal_save_cached_gdc($vin, $gdc);
+                $activeGdc = $gdc;
+                return $json['data'] ?? $json;
+            }
+        }
+        return null;
+    };
+
+    $data = $probeList($candidates);
+    if ($data !== null) {
+        return $data;
     }
-    $json = json_decode($res['body'], true);
-    if (!is_array($json)) {
-        throw new RuntimeException(meb_t('vw.charging_invalid_json'));
+
+    // If we started from cache and all default clusters failed, check relations/{vin} for a newly assigned modBackend.
+    $refreshedAfterProbe = false;
+    if (!$relationChecked) {
+        $rel = vw_portal_fetch_relation($vin, $cookies, false);
+        if ($rel['relogged']) {
+            $alreadyRelogged = true;
+            $refreshedAfterProbe = true;
+        }
+        if ($rel['gdc'] !== null && !in_array($rel['gdc'], $candidates, true)) {
+            $candidates[] = $rel['gdc'];
+            if (!$refreshedAfterProbe) {
+                $data = $probeList([$rel['gdc']]);
+                if ($data !== null) {
+                    return $data;
+                }
+            }
+        }
     }
-    return $json['data'] ?? $json;
+
+    if ($refreshedAfterProbe) {
+        $data = $probeList($candidates);
+        if ($data !== null) {
+            return $data;
+        }
+    } elseif ($alreadyRelogged && $triedBeforeRelogin !== []) {
+        // A later candidate triggered a 401 session refresh: retry clusters that were probed before the refresh.
+        $retrySet = array_values(array_unique($triedBeforeRelogin));
+        $triedBeforeRelogin = [];
+        $data = $probeList($retrySet);
+        if ($data !== null) {
+            return $data;
+        }
+    }
+
+    // Stale vwag-weconnect session also answers with 412/403/428: refresh session ONCE and retry.
+    $hadAuthLikeStatus = false;
+    foreach ($tried as $r) {
+        if (in_array($r['status'], [401, 403, 412, 428], true)) {
+            $hadAuthLikeStatus = true;
+            break;
+        }
+    }
+    if ($hadAuthLikeStatus && !$alreadyRelogged) {
+        vw_portal_refresh_session($cookies);
+        $alreadyRelogged = true;
+        $data = $probeList($candidates);
+        if ($data !== null) {
+            return $data;
+        }
+    }
+
+    $primaryGdc = $candidates[0] ?? 'wcar';
+    $primaryRes = $tried[$primaryGdc] ?? end($tried);
+    $status = is_array($primaryRes) ? (int) ($primaryRes['status'] ?? 0) : 0;
+    $body = is_array($primaryRes) ? (string) ($primaryRes['body'] ?? '') : '';
+    $summary = [];
+    foreach ($tried as $g => $r) {
+        $summary[] = $g . '=' . (int) $r['status'];
+    }
+    throw new RuntimeException(
+        'charging HTTP ' . $status . ' (' . implode(', ', $summary) . '): ' . substr($body, 0, 300)
+    );
 }
 
 /**
+ * Fetches maintenance/odometer status using the active GDC with realm & cluster fallbacks.
+ *
+ * @param list<array<string,string>> $cookies
  * @return array<string,mixed>
  */
-function vw_portal_maintenance(string $vin, array &$cookies): array
+function vw_portal_maintenance(string $vin, array &$cookies, ?string $preferredGdc = null): array
 {
-    $gdc = vw_portal_resolve_gdc($vin, $cookies);
-    $path = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
-        . '/maintenance/status?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod';
-    $res = vw_portal_api_get($path, $cookies, '*/*');
-    if ($res['status'] !== 200) {
-        return [];
+    $candidates = vw_portal_gdc_candidates($preferredGdc, vw_portal_configured_gdc(), vw_portal_load_cached_gdc($vin));
+    $primaryGdc = $candidates[0] ?? 'wcar';
+
+    $attempts = [
+        ['vwag-weconnect', $primaryGdc],
+        ['vw-de', $primaryGdc],
+    ];
+    foreach (array_slice($candidates, 1) as $fallbackGdc) {
+        $attempts[] = ['vw-de', $fallbackGdc];
+        $attempts[] = ['vwag-weconnect', $fallbackGdc];
     }
-    $json = json_decode($res['body'], true);
-    return is_array($json) ? ($json['data'] ?? []) : [];
+
+    $data = [];
+    $workingGdc = $primaryGdc;
+    foreach ($attempts as [$realm, $gdc]) {
+        $path = '/app/authproxy/' . $realm . '/proxy/vehicles/' . rawurlencode($vin)
+            . '/maintenance/status?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod';
+        $res = vw_portal_api_get($path, $cookies, '*/*', false);
+        if ($res['status'] === 200) {
+            $json = json_decode($res['body'], true);
+            if (is_array($json) && is_array($json['data'] ?? null)) {
+                $data = $json['data'];
+                $workingGdc = $gdc;
+                break;
+            }
+        }
+    }
+
+    // Fallback to VCF measurements endpoint only when maintenance/status omitted mileage_km.
+    if (!isset($data['mileage_km'])) {
+        $measPath = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
+            . '/measurements?gdc=myvw-' . rawurlencode($workingGdc) . '-prod&resourceHost=myvw-vcf-prod&id=odometer';
+        $measRes = vw_portal_api_get($measPath, $cookies, '*/*', false);
+        if ($measRes['status'] === 200) {
+            $measJson = json_decode($measRes['body'], true);
+            if (is_array($measJson)) {
+                $odo = vw_portal_parse_measurements_odometer($measJson);
+                if ($odo !== null) {
+                    $data['mileage_km'] = $odo;
+                }
+            }
+        }
+    }
+
+    return $data;
 }
 
 /**
- * Diagnostics: probes which authproxy endpoints the vehicle actually returns (HTTP status + JSON keys).
+ * Diagnostics: probes which authproxy endpoints and GDC clusters the vehicle actually returns (HTTP status + JSON keys).
  *
  * @return list<array{path:string,http:int,keys:list<string>,sample:?array<string,mixed>,error:?string}>
  */
@@ -1012,13 +1390,71 @@ function vw_portal_probe_endpoints(): array
         throw new RuntimeException(meb_t('vw.missing_vin'));
     }
 
-    $gdc = vw_portal_resolve_gdc($vin, $cookies);
+    $out = [];
+    $configuredGdc = vw_portal_configured_gdc();
+    $cachedGdc = vw_portal_load_cached_gdc($vin);
+    $relInfo = vw_portal_fetch_relation($vin, $cookies);
+    $relObj = $relInfo['relation'];
+    $vehObj = is_array($relObj['vehicle'] ?? null) ? $relObj['vehicle'] : [];
+    $out[] = [
+        'path' => '_relation',
+        'http' => $relInfo['status'],
+        'keys' => array_map('strval', array_keys($relObj)),
+        'sample' => [
+            'modBackend' => $relInfo['mod_backend'] !== '' ? $relInfo['mod_backend'] : null,
+            'resolved_gdc' => $relInfo['gdc'],
+            'configured_gdc' => $configuredGdc,
+            'cached_gdc' => $cachedGdc,
+            'role' => $relObj['role'] ?? null,
+            'enrollmentStatus' => $relObj['enrollmentStatus'] ?? null,
+            'vehicle_keys' => array_map('strval', array_keys($vehObj)),
+        ],
+        'error' => $relInfo['status'] === 200 ? null : ('HTTP ' . $relInfo['status']),
+    ];
+
+    $gdcCandidates = vw_portal_gdc_candidates($configuredGdc, $cachedGdc, $relInfo['gdc']);
+    $gdcMatrix = [];
+    $gdc = $gdcCandidates[0] ?? 'wcar';
+    $foundWorkingGdc = false;
+    foreach ($gdcCandidates as $cand) {
+        $cPath = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
+            . '/charging/status?gdc=myvw-' . rawurlencode($cand) . '-prod&resourceHost=myvw-vcf-prod';
+        $mPath = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin)
+            . '/maintenance/status?gdc=myvw-' . rawurlencode($cand) . '-prod&resourceHost=myvw-vcf-prod';
+        $mDePath = '/app/authproxy/vw-de/proxy/vehicles/' . rawurlencode($vin)
+            . '/maintenance/status?gdc=myvw-' . rawurlencode($cand) . '-prod&resourceHost=myvw-vcf-prod';
+        $cRes = vw_portal_api_get($cPath, $cookies, '*/*', false);
+        $mRes = vw_portal_api_get($mPath, $cookies, '*/*', false);
+        $mDeRes = vw_portal_api_get($mDePath, $cookies, '*/*', false);
+        $gdcMatrix[$cand] = [
+            'charging_http' => (int) $cRes['status'],
+            'maintenance_weconnect_http' => (int) $mRes['status'],
+            'maintenance_vwde_http' => (int) $mDeRes['status'],
+        ];
+        if (!$foundWorkingGdc && $cRes['status'] === 200) {
+            $gdc = $cand;
+            $foundWorkingGdc = true;
+        }
+    }
+    $out[] = [
+        'path' => '_gdc_matrix',
+        'http' => $foundWorkingGdc ? 200 : 412,
+        'keys' => array_keys($gdcMatrix),
+        'sample' => [
+            'selected_gdc' => $gdc,
+            'clusters' => $gdcMatrix,
+        ],
+        'error' => null,
+    ];
+
     $base = '/app/authproxy/vwag-weconnect/proxy/vehicles/' . rawurlencode($vin);
     $qs = '?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod';
 
     $relPaths = [
         'charging/status',
         'maintenance/status',
+        'measurements?gdc=myvw-' . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod&id=range,fuelLevel,odometer',
+        'warninglights/last',
         'parkingposition',
         'climatisation/status',
         'access/status',
@@ -1033,12 +1469,11 @@ function vw_portal_probe_endpoints(): array
             . rawurlencode($gdc) . '-prod&resourceHost=myvw-vcf-prod',
     ];
 
-    $out = [];
     foreach ($relPaths as $rel) {
         $path = str_contains($rel, '?') ? ($base . '/' . $rel) : ($base . '/' . $rel . $qs);
-        $label = explode('?', $rel, 2)[0];
+        $label = str_contains($rel, '&id=') ? 'measurements(range,fuelLevel,odometer)' : explode('?', $rel, 2)[0];
         try {
-            $res = vw_portal_api_get($path, $cookies, '*/*');
+            $res = vw_portal_api_get($path, $cookies, '*/*', false);
             $json = json_decode($res['body'], true);
             $data = is_array($json) ? ($json['data'] ?? $json) : null;
             $keys = is_array($data) ? array_keys($data) : [];
@@ -1076,7 +1511,8 @@ function vw_portal_probe_endpoints(): array
 
     // Fields currently consumed vs. additional fields returned by charging status.
     try {
-        $charging = vw_portal_charging($vin, $cookies);
+        $activeGdc = null;
+        $charging = vw_portal_charging($vin, $cookies, $activeGdc);
         $used = [
             'batteryStatus.currentSOC_pct',
             'batteryStatus.cruisingRangeElectric_km',
@@ -1112,6 +1548,7 @@ function vw_portal_probe_endpoints(): array
             'http' => 200,
             'keys' => array_keys($flat),
             'sample' => [
+                'gdc' => $activeGdc,
                 'used' => $used,
                 'all' => $flat,
             ],
@@ -1179,8 +1616,9 @@ function vw_portal_poll_once(): array
         $vin = $vins[0];
     }
 
-    $charging = vw_portal_charging($vin, $cookies);
-    $maintenance = vw_portal_maintenance($vin, $cookies);
+    $activeGdc = null;
+    $charging = vw_portal_charging($vin, $cookies, $activeGdc);
+    $maintenance = vw_portal_maintenance($vin, $cookies, $activeGdc);
     $row = vw_portal_snapshot_row($vin, $charging, $maintenance);
 
     $prev = meb_latest_snapshot_for_vin($vin);

@@ -5634,5 +5634,53 @@ function meb_run_self_test(): int
         && $allPagesThemed
     );
 
+    $ok(
+        'vw_portal GDC normalization, modBackend parsing, and fallback ordering (wcar -> mod5 -> mbb)',
+        vw_portal_normalize_gdc('wcar') === 'wcar'
+        && vw_portal_normalize_gdc('MOD5') === 'mod5'
+        && vw_portal_normalize_gdc('myvw-mod5-prod') === 'mod5'
+        && vw_portal_normalize_gdc('  MYVW-MBB-PROD ') === 'mbb'
+        && vw_portal_normalize_gdc('') === null
+        && vw_portal_normalize_gdc('bad;gdc') === null
+        && vw_portal_gdc_from_mod_backend('WCAR') === 'wcar'
+        && vw_portal_gdc_from_mod_backend('MBB_ODP') === 'mbb'
+        && vw_portal_gdc_from_mod_backend('MOD5_ODP') === 'mod5'
+        && vw_portal_gdc_from_mod_backend('') === null
+        && vw_portal_configured_gdc(['weconnect' => ['gdc' => 'myvw-mod5-prod']]) === 'mod5'
+        && vw_portal_configured_gdc(['weconnect' => []]) === null
+        && vw_portal_gdc_candidates(null, null, null) === ['wcar', 'mod5', 'mbb']
+        && vw_portal_gdc_candidates(null, null, 'mod5') === ['mod5', 'wcar', 'mbb']
+        && vw_portal_gdc_candidates(null, 'mod5', 'wcar') === ['mod5', 'wcar', 'mbb']
+        && vw_portal_gdc_candidates('myvw-mod5-prod', 'wcar', 'mbb') === ['mod5', 'wcar', 'mbb']
+        && vw_portal_gdc_candidates(null, null, 'mbb') === ['mbb', 'wcar', 'mod5']
+        && array_key_exists('gdc', $exCfg['weconnect'] ?? [])
+        && (new ReflectionFunction('vw_portal_api_get'))->getNumberOfParameters() === 4
+    );
+
+    $measOdoPayload = [
+        'data' => [
+            ['id' => 'fuelLevel', 'properties' => [['name' => 'currentSOC_pct', 'value' => '75']]],
+            ['id' => 'odometer', 'properties' => [['name' => 'odometer_km', 'value' => '18432']]],
+        ],
+    ];
+    $ok(
+        'vw_portal_parse_measurements_odometer parses valid measurements and rejects empty payloads',
+        vw_portal_parse_measurements_odometer($measOdoPayload) === 18432
+        && vw_portal_parse_measurements_odometer(['data' => []]) === null
+        && vw_portal_parse_measurements_odometer([]) === null
+    );
+
+    $dcrUrl = 'https://consent.vwgroup.io/hooks/data-clean-room?session=s1&state=st';
+    $dcrHtml = '<html><body><h1>Personalised advertising</h1>'
+        . '<a href="/hooks/data-clean-room/accept?session=s1&amp;state=st">Consent</a>'
+        . '<a href="/hooks/data-clean-room/skip?session=s1&amp;state=st">Not now</a>'
+        . '</body></html>';
+    $ok(
+        'vw_portal_data_clean_room_skip_url picks only /skip link on data-clean-room page',
+        vw_portal_data_clean_room_skip_url($dcrUrl, $dcrHtml) === 'https://consent.vwgroup.io/hooks/data-clean-room/skip?session=s1&state=st'
+        && vw_portal_data_clean_room_skip_url('https://www.volkswagen.de/de/myvolkswagen.html', $dcrHtml) === null
+        && vw_portal_data_clean_room_skip_url($dcrUrl, '<a href="/hooks/data-clean-room/accept?state=st">Consent</a>') === null
+    );
+
     return $failed === 0 ? 0 : 1;
 }
