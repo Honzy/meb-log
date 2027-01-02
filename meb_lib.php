@@ -2557,6 +2557,102 @@ function meb_calendar_month(
 /** Gap between odometer increases beyond which a new trip starts. */
 const MEB_TRIP_GAP_SECONDS = 1800;
 
+/** Default maximum pause (seconds) between consecutive trips to merge into one trip (< 15 min). */
+const MEB_TRIP_MERGE_GAP_SECONDS = 900;
+
+/** Allowed positive SoC rounding/rebound tolerance (percentage points) when merging nearby trips. */
+const MEB_TRIP_MERGE_SOC_TOLERANCE = 1;
+
+/**
+ * Maximum pause (in seconds) between consecutive trips to merge into a single trip.
+ * Configured via `app.trip_merge_gap_seconds` in config.php (default 900 = 15 min; 0 disables merging).
+ *
+ * @param array<string,mixed>|null $appCfg Optional override for offline tests.
+ */
+function meb_trip_merge_gap_seconds(?array $appCfg = null): int
+{
+    $cfg = $appCfg ?? (is_array(meb_config()['app'] ?? null) ? meb_config()['app'] : []);
+    if (!array_key_exists('trip_merge_gap_seconds', $cfg) || $cfg['trip_merge_gap_seconds'] === null || $cfg['trip_merge_gap_seconds'] === '') {
+        return MEB_TRIP_MERGE_GAP_SECONDS;
+    }
+    if (!is_numeric($cfg['trip_merge_gap_seconds'])) {
+        return MEB_TRIP_MERGE_GAP_SECONDS;
+    }
+    return max(0, (int) $cfg['trip_merge_gap_seconds']);
+}
+
+/**
+ * Pre-parses charging session intervals into [start_ts, end_ts] pairs (open sessions use PHP_INT_MAX).
+ *
+ * @param list<array<string,mixed>> $sessions
+ * @return list<array{0:int,1:int}>
+ */
+function meb_charge_session_intervals(array $sessions): array
+{
+    $intervals = [];
+    foreach ($sessions as $s) {
+        $sStartRaw = trim((string) ($s['started_at'] ?? ''));
+        if ($sStartRaw === '') {
+            continue;
+        }
+        $sStart = strtotime($sStartRaw);
+        if ($sStart === false) {
+            continue;
+        }
+        $sEndRaw = isset($s['ended_at']) ? trim((string) $s['ended_at']) : '';
+        if ($sEndRaw === '') {
+            $sEnd = PHP_INT_MAX;
+        } else {
+            $parsedEnd = strtotime($sEndRaw);
+            $sEnd = $parsedEnd !== false ? max($sStart, $parsedEnd) : PHP_INT_MAX;
+        }
+        $intervals[] = [$sStart, $sEnd];
+    }
+    return $intervals;
+}
+
+/**
+ * Returns true if any charging interval overlaps the pause between $prevEnd and $curStart.
+ * A session that merely closed on $prevEnd (having started before the pause) is ignored.
+ *
+ * @param list<array{0:int,1:int}> $intervals
+ */
+function meb_pause_has_charging(int $prevEnd, int $curStart, array $intervals): bool
+{
+    foreach ($intervals as [$sStart, $sEnd]) {
+        if ($sStart <= $curStart && ($sEnd > $prevEnd || ($sStart >= $prevEnd && $sEnd === $prevEnd))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Loads minimal charging session time windows (started_at, ended_at) for trip-merge charging guards.
+ *
+ * @return list<array{started_at:string,ended_at:?string}>
+ */
+function meb_charge_session_windows_db(): array
+{
+    $db = meb_db();
+    $sessions = [];
+    $res = $db->query(
+        'SELECT started_at, ended_at
+         FROM `' . meb_table('charge_sessions') . '`
+         ORDER BY started_at ASC, id ASC'
+    );
+    if ($res instanceof mysqli_result) {
+        while ($row = $res->fetch_assoc()) {
+            $sessions[] = [
+                'started_at' => (string) ($row['started_at'] ?? ''),
+                'ended_at' => $row['ended_at'] !== null ? (string) $row['ended_at'] : null,
+            ];
+        }
+        $res->free();
+    }
+    return $sessions;
+}
+
 /**
  * Reconstructs individual trips from chronological [captured_at, odometer_km, soc_pct] readings.
  *
@@ -2663,10 +2759,14 @@ function meb_sessions_for_day(string $ymd): array
 
 /**
  * Reconstructed trips for a given day from snapshots (including the last pre-midnight baseline reading).
+ * By default merges consecutive segments separated by a short pause without charging (configured via
+ * `app.trip_merge_gap_seconds`, default 900s = 15 min); pass $mergeGapSeconds = 0 to disable merging.
  *
+ * @param int|null $mergeGapSeconds Override merge gap in seconds (null = config default, 0 = disabled).
+ * @param list<array<string,mixed>>|null $sessions Optional preloaded day charging sessions for the charging guard.
  * @return list<array<string,mixed>>
  */
-function meb_trips_for_day(string $ymd): array
+function meb_trips_for_day(string $ymd, ?int $mergeGapSeconds = null, ?array $sessions = null): array
 {
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $ymd)) {
         return [];
@@ -2704,10 +2804,18 @@ function meb_trips_for_day(string $ymd): array
     }
     $stmt->close();
 
-    return array_values(array_filter(
+    $trips = array_values(array_filter(
         meb_trips_from_readings($readings),
         static fn (array $t): bool => $t['day'] === $ymd
     ));
+
+    $gap = $mergeGapSeconds ?? meb_trip_merge_gap_seconds();
+    if ($gap > 0 && count($trips) > 1) {
+        $daySessions = $sessions ?? meb_sessions_for_day($ymd);
+        $trips = meb_merge_nearby_trips($trips, $gap, $daySessions);
+    }
+
+    return $trips;
 }
 
 /**
@@ -2883,11 +2991,13 @@ function meb_attach_trip_temps(array $trips, array $hourlyTemps, array $tripOver
  */
 function meb_calendar_day_detail(string $ymd): array
 {
-    $trips = meb_trips_for_day($ymd);
+    $sessions = meb_sessions_for_day($ymd);
+    $trips = meb_trips_for_day($ymd, 0);
     if ($trips !== []) {
         $temps = meb_weather_hourly_temps_for_day($ymd);
         $overrides = meb_trip_temp_overrides_for_day($ymd);
         $trips = meb_attach_trip_temps($trips, $temps, $overrides);
+        $trips = meb_merge_nearby_trips($trips, meb_trip_merge_gap_seconds(), $sessions);
     }
     $km = 0;
     foreach ($trips as $t) {
@@ -2896,7 +3006,7 @@ function meb_calendar_day_detail(string $ymd): array
     return [
         'ymd' => $ymd,
         'trips' => $trips,
-        'sessions' => meb_sessions_for_day($ymd),
+        'sessions' => $sessions,
         'km' => $km,
     ];
 }
@@ -3324,13 +3434,20 @@ function meb_weather_sync_if_due(): void
 /**
  * Distance-weighted average driving temperature per month YYYY-MM.
  *
- * @param list<array{0:string,1:int}> $odoReadings Chronological [captured_at, odometer_km] pairs
+ * @param list<array{0:string,1:int,2?:?int}> $odoReadings Chronological [captured_at, odometer_km, ?soc_pct] rows
  * @param array<string,float> $hourlyTemps ['YYYY-MM-DD HH:00:00' => temp_c]
  * @param array<string,float> $tripOverrides ['YYYY-MM-DD HH:MM:SS' (trip end_at) => temp_c]
+ * @param int|null $mergeGapSeconds Optional merge gap override (null = config default, 0 = disabled)
+ * @param list<array<string,mixed>> $sessions Optional charging sessions for the charging guard
  * @return array<string,float> YYYY-MM => average temperature in C
  */
-function meb_monthly_drive_temps(array $odoReadings, array $hourlyTemps, array $tripOverrides = []): array
-{
+function meb_monthly_drive_temps(
+    array $odoReadings,
+    array $hourlyTemps,
+    array $tripOverrides = [],
+    ?int $mergeGapSeconds = null,
+    array $sessions = []
+): array {
     if ($hourlyTemps === [] && $tripOverrides === []) {
         return [];
     }
@@ -3338,7 +3455,12 @@ function meb_monthly_drive_temps(array $odoReadings, array $hourlyTemps, array $
     $wKm = [];
 
     if ($tripOverrides !== []) {
-        $trips = meb_attach_trip_temps(meb_trips_from_readings($odoReadings), $hourlyTemps, $tripOverrides);
+        $mergeGap = $mergeGapSeconds ?? meb_trip_merge_gap_seconds();
+        $trips = meb_merge_nearby_trips(
+            meb_attach_trip_temps(meb_trips_from_readings($odoReadings), $hourlyTemps, $tripOverrides),
+            $mergeGap,
+            $sessions
+        );
         foreach ($trips as $t) {
             $km = (int) ($t['km'] ?? 0);
             $temp = $t['temp_c'] ?? null;
@@ -3437,7 +3559,7 @@ function meb_monthly_drive_temps_db(): array
     $db = meb_db();
     $readings = [];
     $res = $db->query(
-        'SELECT captured_at, odometer_km
+        'SELECT captured_at, odometer_km, soc_pct
          FROM `' . meb_table('snapshots') . '`
          WHERE odometer_km IS NOT NULL
          ORDER BY captured_at ASC, id ASC'
@@ -3446,12 +3568,17 @@ function meb_monthly_drive_temps_db(): array
         while ($row = $res->fetch_assoc()) {
             $odo = meb_nullable_int($row['odometer_km'] ?? null);
             if ($odo !== null) {
-                $readings[] = [(string) $row['captured_at'], $odo];
+                $readings[] = [
+                    (string) $row['captured_at'],
+                    $odo,
+                    meb_nullable_int($row['soc_pct'] ?? null),
+                ];
             }
         }
         $res->free();
     }
-    return meb_monthly_drive_temps($readings, $temps, $overrides);
+    $sessions = $overrides !== [] ? meb_charge_session_windows_db() : [];
+    return meb_monthly_drive_temps($readings, $temps, $overrides, null, $sessions);
 }
 
 /**
@@ -3596,36 +3723,105 @@ function meb_consumption_temp_series(?int $year = null, ?array $monthlyStats = n
 }
 
 /**
- * Merges consecutive trips separated by less than $maxGapSeconds (default 15 min = 900 s),
- * provided no charging occurred in between (next start_soc <= previous end_soc).
+ * Merges consecutive trips separated by less than $maxGapSeconds (default 15 min = 900 s)
+ * on the same calendar day, provided no charging occurred in between (guarded via optional
+ * charging sessions and SoC continuity with a small BMS rounding tolerance; missing/null SoC
+ * values do not block merging unless contradicted).
  *
- * @param list<array{day:string,start_at:string,end_at:string,approx_start:bool,start_odo:int,end_odo:int,km:int,start_soc:?int,end_soc:?int}> $trips
- * @return list<array{day:string,start_at:string,end_at:string,approx_start:bool,start_odo:int,end_odo:int,km:int,start_soc:?int,end_soc:?int}>
+ * @param list<array<string,mixed>> $trips
+ * @param int $maxGapSeconds Maximum pause in seconds (<= 0 disables merging).
+ * @param list<array<string,mixed>> $sessions Optional charging sessions (started_at, ended_at) to block merges across charging stops.
+ * @param int $socTolerance Allowed positive SoC rounding/rebound tolerance in percentage points.
+ * @return list<array<string,mixed>>
  */
-function meb_merge_nearby_trips(array $trips, int $maxGapSeconds = 900): array
-{
+function meb_merge_nearby_trips(
+    array $trips,
+    int $maxGapSeconds = MEB_TRIP_MERGE_GAP_SECONDS,
+    array $sessions = [],
+    int $socTolerance = MEB_TRIP_MERGE_SOC_TOLERANCE
+): array {
+    if ($maxGapSeconds <= 0 || count($trips) <= 1) {
+        return array_values($trips);
+    }
+
+    $chargeIntervals = $sessions !== [] ? meb_charge_session_intervals($sessions) : [];
+    $socTol = max(0, $socTolerance);
     $merged = [];
+
     foreach ($trips as $t) {
         $hasTempKey = array_key_exists('temp_c', $t);
+        $hasAutoTempKey = array_key_exists('temp_auto_c', $t);
+        $hasManualTempKey = array_key_exists('temp_manual_c', $t);
         $tKm = max(0, (int) ($t['km'] ?? 0));
         $tTemp = ($hasTempKey && $t['temp_c'] !== null) ? (float) $t['temp_c'] : null;
+        $tAuto = ($hasAutoTempKey && $t['temp_auto_c'] !== null) ? (float) $t['temp_auto_c'] : null;
+        $tManual = ($hasManualTempKey && $t['temp_manual_c'] !== null) ? round((float) $t['temp_manual_c'], 1) : null;
+        $tStartSoc = meb_nullable_int($t['start_soc'] ?? null);
+        $tEndSoc = meb_nullable_int($t['end_soc'] ?? null);
 
         $count = count($merged);
         if ($count > 0) {
             $prev = &$merged[$count - 1];
+            $prevDay = (string) ($prev['day'] ?? substr((string) ($prev['end_at'] ?? ''), 0, 10));
+            $curDay = (string) ($t['day'] ?? substr((string) ($t['start_at'] ?? ''), 0, 10));
+            $sameDay = $prevDay !== '' && $prevDay === $curDay;
+
             $prevEnd = strtotime((string) ($prev['end_at'] ?? ''));
             $curStart = strtotime((string) ($t['start_at'] ?? ''));
             $gap = ($prevEnd !== false && $curStart !== false) ? ($curStart - $prevEnd) : -1;
-            $socOk = $prev['start_soc'] !== null
-                && $prev['end_soc'] !== null
-                && $t['start_soc'] !== null
-                && $t['end_soc'] !== null
-                && (int) $t['start_soc'] <= (int) $prev['end_soc'];
-            if ($gap >= 0 && $gap < $maxGapSeconds && $socOk) {
+
+            $canMerge = $sameDay && $gap >= 0 && $gap < $maxGapSeconds;
+
+            if ($canMerge) {
+                $prevStartSoc = meb_nullable_int($prev['start_soc'] ?? null);
+                $prevEndSoc = meb_nullable_int($prev['end_soc'] ?? null);
+                $prevLastSoc = meb_nullable_int($prev['_last_known_soc'] ?? null);
+                $refPrevSoc = $prevEndSoc ?? $prevLastSoc;
+
+                if ($refPrevSoc !== null && $tStartSoc !== null) {
+                    $canMerge = $tStartSoc <= $refPrevSoc + $socTol;
+                } else {
+                    if ($refPrevSoc !== null && $tEndSoc !== null && $tEndSoc > $refPrevSoc + $socTol) {
+                        $canMerge = false;
+                    }
+                    if ($canMerge && $prevStartSoc !== null && $tStartSoc !== null && $tStartSoc > $prevStartSoc + $socTol) {
+                        $canMerge = false;
+                    }
+                    if ($canMerge && $prevStartSoc !== null && $tEndSoc !== null && $tEndSoc > $prevStartSoc + $socTol) {
+                        $canMerge = false;
+                    }
+                }
+            }
+
+            if ($canMerge && $chargeIntervals !== [] && $prevEnd !== false && $curStart !== false) {
+                if (meb_pause_has_charging($prevEnd, $curStart, $chargeIntervals)) {
+                    $canMerge = false;
+                }
+            }
+
+            if ($canMerge) {
                 $prev['end_at'] = $t['end_at'];
                 $prev['end_odo'] = $t['end_odo'];
-                $prev['end_soc'] = $t['end_soc'];
+                $prev['end_soc'] = $tEndSoc;
                 $prev['km'] = (int) $prev['km'] + $tKm;
+                if ($tEndSoc !== null) {
+                    $prev['_last_known_soc'] = $tEndSoc;
+                } elseif ($tStartSoc !== null) {
+                    $prev['_last_known_soc'] = $tStartSoc;
+                }
+
+                if ($hasAutoTempKey || array_key_exists('_temp_auto_wkm', $prev)) {
+                    $aSum = (float) ($prev['_temp_auto_wsum'] ?? 0.0);
+                    $aKm = (int) ($prev['_temp_auto_wkm'] ?? 0);
+                    if ($tAuto !== null && $tKm > 0) {
+                        $aSum += $tAuto * $tKm;
+                        $aKm += $tKm;
+                    }
+                    $prev['_temp_auto_wsum'] = $aSum;
+                    $prev['_temp_auto_wkm'] = $aKm;
+                    $prev['temp_auto_c'] = $aKm > 0 ? round($aSum / $aKm, 1) : null;
+                }
+
                 if ($hasTempKey || array_key_exists('_temp_wkm', $prev)) {
                     $wSum = (float) ($prev['_temp_wsum'] ?? 0.0);
                     $wKm = (int) ($prev['_temp_wkm'] ?? 0);
@@ -3635,21 +3831,41 @@ function meb_merge_nearby_trips(array $trips, int $maxGapSeconds = 900): array
                     }
                     $prev['_temp_wsum'] = $wSum;
                     $prev['_temp_wkm'] = $wKm;
-                    $prev['temp_c'] = $wKm > 0 ? round($wSum / $wKm, 1) : null;
+                    if ($hasManualTempKey || array_key_exists('temp_manual_c', $prev)) {
+                        $prev['temp_manual_c'] = $tManual;
+                        $prev['temp_c'] = $tManual !== null
+                            ? $tManual
+                            : ($wKm > 0 ? round($wSum / $wKm, 1) : null);
+                    } else {
+                        $prev['temp_c'] = $wKm > 0 ? round($wSum / $wKm, 1) : null;
+                    }
                 }
                 unset($prev);
                 continue;
             }
             unset($prev);
         }
+
+        $t['_last_known_soc'] = $tEndSoc ?? $tStartSoc;
         if ($hasTempKey) {
             $t['_temp_wsum'] = ($tTemp !== null && $tKm > 0) ? ($tTemp * $tKm) : 0.0;
             $t['_temp_wkm'] = ($tTemp !== null && $tKm > 0) ? $tKm : 0;
         }
+        if ($hasAutoTempKey) {
+            $t['_temp_auto_wsum'] = ($tAuto !== null && $tKm > 0) ? ($tAuto * $tKm) : 0.0;
+            $t['_temp_auto_wkm'] = ($tAuto !== null && $tKm > 0) ? $tKm : 0;
+        }
         $merged[] = $t;
     }
+
     foreach ($merged as $i => $row) {
-        unset($merged[$i]['_temp_wsum'], $merged[$i]['_temp_wkm']);
+        unset(
+            $merged[$i]['_last_known_soc'],
+            $merged[$i]['_temp_wsum'],
+            $merged[$i]['_temp_wkm'],
+            $merged[$i]['_temp_auto_wsum'],
+            $merged[$i]['_temp_auto_wkm']
+        );
     }
     return $merged;
 }
@@ -3661,6 +3877,7 @@ function meb_merge_nearby_trips(array $trips, int $maxGapSeconds = 900): array
  * @param list<array{0:string,1:int,2:?int}> $readings [captured_at, odometer_km, soc_pct]
  * @param array<string,float> $hourlyTemps 'YYYY-MM-DD HH:00:00' => temp_c
  * @param array<string,float> $tripOverrides 'YYYY-MM-DD HH:MM:SS' (trip end_at) => temp_c
+ * @param list<array<string,mixed>> $sessions Optional charging sessions for the charging guard
  * @return array{
  *   labels:list<string>,
  *   full_labels:list<string>,
@@ -3675,12 +3892,14 @@ function meb_consumption_by_distance_temp(
     array $hourlyTemps,
     ?int $year = null,
     ?float $batteryKwh = null,
-    int $mergeGapSeconds = 900,
+    ?int $mergeGapSeconds = null,
     int $minTrips = 3,
     int $minKm = 20,
-    array $tripOverrides = []
+    array $tripOverrides = [],
+    array $sessions = []
 ): array {
     $cap = $batteryKwh ?? (float) (meb_config()['weconnect']['battery_capacity_kwh'] ?? 77.0);
+    $mergeGap = $mergeGapSeconds ?? meb_trip_merge_gap_seconds();
     $defs = [
         ['short' => '-10..-5', 'full' => meb_t('dist_temp.range', ['from' => -10, 'to' => -5])],
         ['short' => '-5..0', 'full' => meb_t('dist_temp.range', ['from' => -5, 'to' => 0])],
@@ -3700,7 +3919,8 @@ function meb_consumption_by_distance_temp(
 
     $trips = meb_merge_nearby_trips(
         meb_attach_trip_temps(meb_trips_from_readings($readings), $hourlyTemps, $tripOverrides),
-        $mergeGapSeconds
+        $mergeGap,
+        $sessions
     );
 
     foreach ($trips as $t) {
@@ -3800,6 +4020,7 @@ function meb_consumption_by_distance_temp(
 function meb_consumption_by_distance_temp_db(?int $year = null): array
 {
     static $readingsCache = null;
+    static $sessionsCache = null;
     $temps = meb_weather_hourly_temps_map();
     $overrides = meb_trip_temp_overrides_map();
     if ($temps === [] && $overrides === []) {
@@ -3828,7 +4049,20 @@ function meb_consumption_by_distance_temp_db(?int $year = null): array
             $res->free();
         }
     }
-    return meb_consumption_by_distance_temp($readingsCache, $temps, $year, null, 900, 3, 20, $overrides);
+    if ($sessionsCache === null) {
+        $sessionsCache = meb_charge_session_windows_db();
+    }
+    return meb_consumption_by_distance_temp(
+        $readingsCache,
+        $temps,
+        $year,
+        null,
+        meb_trip_merge_gap_seconds(),
+        3,
+        20,
+        $overrides,
+        $sessionsCache
+    );
 }
 
 /**
@@ -3872,15 +4106,18 @@ function meb_build_ai_export(
     array $dailyKm,
     ?int $year = null,
     ?float $batteryKwh = null,
-    array $tripOverrides = []
+    array $tripOverrides = [],
+    ?int $mergeGapSeconds = null
 ): array {
     $cap = $batteryKwh ?? (float) (meb_config()['weconnect']['battery_capacity_kwh'] ?? 77.0);
     $lossFactor = meb_charging_loss_factor();
+    $mergeGap = $mergeGapSeconds ?? meb_trip_merge_gap_seconds();
 
-    // 1) Merged trips (< 15 min pause without charging)
+    // 1) Merged trips (configured pause without charging, default < 15 min)
     $merged = meb_merge_nearby_trips(
         meb_attach_trip_temps(meb_trips_from_readings($readings), $hourlyTemps, $tripOverrides),
-        900
+        $mergeGap,
+        $sessions
     );
     $tripsOut = [];
     $tripsTotalKm = 0;
@@ -4020,7 +4257,7 @@ function meb_build_ai_export(
     usort($monthlyOut, static fn (array $a, array $b): int => strcmp($a['ym'], $b['ym']));
 
     // 4) Consumption by trip distance and temperature (same methodology as charts in trips.php)
-    $dt = meb_consumption_by_distance_temp($readings, $hourlyTemps, $year, $cap, 900, 3, 20, $tripOverrides);
+    $dt = meb_consumption_by_distance_temp($readings, $hourlyTemps, $year, $cap, $mergeGap, 3, 20, $tripOverrides, $sessions);
     $dtBands = [];
     foreach ($dt['labels'] as $idx => $shortLabel) {
         $sv = $dt['short']['values'][$idx] ?? null;
@@ -4042,6 +4279,8 @@ function meb_build_ai_export(
         ];
     }
 
+    $mergeGapMin = $mergeGap % 60 === 0 ? (int) ($mergeGap / 60) : round($mergeGap / 60, 1);
+
     return [
         'meta' => [
             'generated_at' => meb_now_sql(),
@@ -4051,10 +4290,12 @@ function meb_build_ai_export(
             'battery_capacity_kwh' => $cap,
             'charging_loss_factor_for_estimates' => $lossFactor,
             'weather_source' => 'Open-Meteo hourly (' . meb_weather_default_location()['label'] . ')',
-            'trips_merged_gap_minutes' => 15,
+            'trips_merged_gap_minutes' => $mergeGapMin,
             'notes' => [
                 'currency' => 'All monetary values (cost, price_per_kwh, avg_price_per_kwh, cost_per_100km, charges_total_cost) are expressed in meta.currency.',
-                'trips' => 'Consecutive trips with gap < 15 min and no charging between them are merged into one trip. battery_kwh = delta_soc_pct / 100 * battery_capacity_kwh (net battery energy, without charging losses).',
+                'trips' => $mergeGap > 0
+                    ? 'Consecutive trips with gap < ' . $mergeGapMin . ' min and no charging between them are merged into one trip. battery_kwh = delta_soc_pct / 100 * battery_capacity_kwh (net battery energy, without charging losses).'
+                    : 'Trip merging is disabled (trip_merge_gap_seconds = 0). battery_kwh = delta_soc_pct / 100 * battery_capacity_kwh (net battery energy, without charging losses).',
                 'charges' => 'billed_kwh uses exact invoice/manual kWh where available, otherwise delta_soc estimate * (1 + charging_loss_factor).',
                 'monthly' => 'grid_kwh_per_100km is grid consumption corrected for start/end month SoC difference.',
                 'consumption_by_distance_and_temp' => 'Weighted net battery consumption (sum battery_kwh / sum km * 100, including 0% delta SoC trips) for <=15 km vs 16-50 km across 5 C bins (-10 to 30+ C); excludes < -10 C, > 50 km, and bins with < 3 trips or < 20 km.',
@@ -5680,6 +5921,125 @@ function meb_run_self_test(): int
         vw_portal_data_clean_room_skip_url($dcrUrl, $dcrHtml) === 'https://consent.vwgroup.io/hooks/data-clean-room/skip?session=s1&state=st'
         && vw_portal_data_clean_room_skip_url('https://www.volkswagen.de/de/myvolkswagen.html', $dcrHtml) === null
         && vw_portal_data_clean_room_skip_url($dcrUrl, '<a href="/hooks/data-clean-room/accept?state=st">Consent</a>') === null
+    );
+
+    $ok(
+        'trip merge config helper reads app.trip_merge_gap_seconds with safe defaults',
+        meb_trip_merge_gap_seconds([]) === 900
+        && meb_trip_merge_gap_seconds(['trip_merge_gap_seconds' => null]) === 900
+        && meb_trip_merge_gap_seconds(['trip_merge_gap_seconds' => 'bad']) === 900
+        && meb_trip_merge_gap_seconds(['trip_merge_gap_seconds' => 0]) === 0
+        && meb_trip_merge_gap_seconds(['trip_merge_gap_seconds' => -60]) === 0
+        && meb_trip_merge_gap_seconds(['trip_merge_gap_seconds' => 600]) === 600
+        && ($exCfg['app']['trip_merge_gap_seconds'] ?? null) === 900
+    );
+
+    // Split drive with 5-min unchanged odometer reading (matches real 5-min polling behavior).
+    $splitReadings = [
+        ['2026-12-25 13:05:00', 10000, 80],
+        ['2026-12-25 13:10:00', 10008, 80],
+        ['2026-12-25 13:15:00', 10008, 75],
+        ['2026-12-25 13:20:00', 10019, 75],
+        ['2026-12-25 17:15:00', 10019, 75],
+        ['2026-12-25 17:30:00', 10038, 70],
+    ];
+    $splitRaw = meb_trips_from_readings($splitReadings);
+    $splitMerged = meb_merge_nearby_trips($splitRaw, 900);
+    $splitDisabled = meb_merge_nearby_trips($splitRaw, 0);
+    $ok(
+        'trip merge joins split 5-min drive, recovers consumption, and respects gap=0 disable',
+        count($splitRaw) === 3
+        && count($splitDisabled) === 3
+        && count($splitMerged) === 2
+        && $splitMerged[0]['start_at'] === '2026-12-25 13:05:00'
+        && $splitMerged[0]['end_at'] === '2026-12-25 13:20:00'
+        && $splitMerged[0]['km'] === 19
+        && $splitMerged[0]['start_soc'] === 80
+        && $splitMerged[0]['end_soc'] === 75
+        && meb_calc_consumption_kwh_per_100km(null, $splitMerged[0]['km'], $splitMerged[0]['start_soc'], $splitMerged[0]['end_soc'], 86.0, 0.0) === 22.6
+        && $splitMerged[1]['km'] === 19
+    );
+
+    // Null SoC, +1% BMS rounding tolerance, +2% jump block, and 3-segment _last_known_soc tracking.
+    $socEdge = meb_merge_nearby_trips([
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 08:00:00', 'end_at' => '2026-01-10 08:05:00', 'approx_start' => false, 'start_odo' => 1000, 'end_odo' => 1005, 'km' => 5, 'start_soc' => 80, 'end_soc' => null],
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 08:10:00', 'end_at' => '2026-01-10 08:15:00', 'approx_start' => false, 'start_odo' => 1005, 'end_odo' => 1015, 'km' => 10, 'start_soc' => null, 'end_soc' => 74], // null boundary -> merge (15 km, 80->74)
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 08:20:00', 'end_at' => '2026-01-10 08:25:00', 'approx_start' => false, 'start_odo' => 1015, 'end_odo' => 1020, 'km' => 5, 'start_soc' => 75, 'end_soc' => 70], // +1% BMS rebound -> merge (20 km, 80->70)
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 08:30:00', 'end_at' => '2026-01-10 08:35:00', 'approx_start' => false, 'start_odo' => 1020, 'end_odo' => 1025, 'km' => 5, 'start_soc' => 72, 'end_soc' => 68], // +2% jump -> do not merge
+    ], 900);
+    $socNullJump = meb_merge_nearby_trips([
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 10:00:00', 'end_at' => '2026-01-10 10:05:00', 'approx_start' => false, 'start_odo' => 1000, 'end_odo' => 1005, 'km' => 5, 'start_soc' => 80, 'end_soc' => 70],
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 10:10:00', 'end_at' => '2026-01-10 10:15:00', 'approx_start' => false, 'start_odo' => 1005, 'end_odo' => 1010, 'km' => 5, 'start_soc' => 70, 'end_soc' => null],
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 10:20:00', 'end_at' => '2026-01-10 10:25:00', 'approx_start' => false, 'start_odo' => 1010, 'end_odo' => 1015, 'km' => 5, 'start_soc' => 78, 'end_soc' => 75], // +8% vs last known 70 -> block
+    ], 900);
+    $ok(
+        'trip merge handles null SoC, +1% rounding tolerance, and blocks >=2% jumps',
+        count($socEdge) === 2
+        && $socEdge[0]['km'] === 20
+        && $socEdge[0]['start_soc'] === 80
+        && $socEdge[0]['end_soc'] === 70
+        && $socEdge[1]['km'] === 5
+        && count($socNullJump) === 2
+        && $socNullJump[0]['km'] === 10
+        && $socNullJump[0]['end_soc'] === null
+        && $socNullJump[1]['km'] === 5
+    );
+
+    // Charging session guard & midnight boundary guard.
+    $chgPair = [
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 13:05:00', 'end_at' => '2026-01-10 13:10:00', 'approx_start' => false, 'start_odo' => 1000, 'end_odo' => 1008, 'km' => 8, 'start_soc' => 80, 'end_soc' => 78],
+        ['day' => '2026-01-10', 'start_at' => '2026-01-10 13:15:00', 'end_at' => '2026-01-10 13:20:00', 'approx_start' => false, 'start_odo' => 1008, 'end_odo' => 1019, 'km' => 11, 'start_soc' => 78, 'end_soc' => 75],
+    ];
+    $blockedMidCharge = meb_merge_nearby_trips($chgPair, 900, [
+        ['started_at' => '2026-01-10 13:12:00', 'ended_at' => '2026-01-10 13:14:00'],
+    ]);
+    $blockedOpenCharge = meb_merge_nearby_trips($chgPair, 900, [
+        ['started_at' => '2026-01-10 13:15:00', 'ended_at' => null],
+    ]);
+    $allowedPriorAndAfterCharge = meb_merge_nearby_trips($chgPair, 900, [
+        ['started_at' => '2026-01-10 12:00:00', 'ended_at' => '2026-01-10 13:10:00'], // ended on prevEnd (before pause)
+        ['started_at' => '2026-01-10 13:20:00', 'ended_at' => '2026-01-10 15:00:00'], // started after second trip
+    ]);
+    $midnightPair = meb_merge_nearby_trips([
+        ['day' => '2026-12-31', 'start_at' => '2026-12-31 23:50:00', 'end_at' => '2026-12-31 23:55:00', 'approx_start' => false, 'start_odo' => 1000, 'end_odo' => 1010, 'km' => 10, 'start_soc' => 80, 'end_soc' => 78],
+        ['day' => '2027-01-01', 'start_at' => '2027-01-01 00:00:00', 'end_at' => '2027-01-01 00:10:00', 'approx_start' => false, 'start_odo' => 1010, 'end_odo' => 1020, 'km' => 10, 'start_soc' => 78, 'end_soc' => 75],
+    ], 900);
+    $ok(
+        'trip merge guards charging stops (closed/open), ignores adjacent prior/after charges, and never crosses midnight',
+        count($blockedMidCharge) === 2
+        && count($blockedOpenCharge) === 2
+        && count($allowedPriorAndAfterCharge) === 1
+        && $allowedPriorAndAfterCharge[0]['km'] === 19
+        && count($midnightPair) === 2
+    );
+
+    // Manual temperature override saved on merged trip's final end_at persists in UI & monthly drive temps.
+    $mergedOvReadings = [
+        ['2026-01-10 13:50:00', 1000, 80],
+        ['2026-01-10 13:55:00', 1010, 78], // 10 km in hour 13:00 (4.0 C)
+        ['2026-01-10 14:00:00', 1010, 78], // 5 min pause -> merges with next
+        ['2026-01-10 14:25:00', 1040, 70], // 30 km in hour 14:00 (6.0 C), end_at 14:25:00
+    ];
+    $mergedOvHourly = ['2026-01-10 13:00:00' => 4.0, '2026-01-10 14:00:00' => 6.0];
+    $mergedOvMap = ['2026-01-10 14:25:00' => 12.0];
+    $mergedOvTrips = meb_merge_nearby_trips(
+        meb_attach_trip_temps(meb_trips_from_readings($mergedOvReadings), $mergedOvHourly, $mergedOvMap),
+        900
+    );
+    $mergedOvHtml = meb_ui_render_trips_table($mergedOvTrips, '86', 'tok_csrf');
+    $mergedOvMonthly = meb_monthly_drive_temps($mergedOvReadings, $mergedOvHourly, $mergedOvMap, 900);
+    $libSrc = (string) file_get_contents(__FILE__);
+    $ok(
+        'merged trip temp override on final end_at preserves auto avg, UI value, and monthly drive temp',
+        count($mergedOvTrips) === 1
+        && ($mergedOvTrips[0]['temp_auto_c'] ?? null) === 5.5
+        && ($mergedOvTrips[0]['temp_manual_c'] ?? null) === 12.0
+        && ($mergedOvTrips[0]['temp_c'] ?? null) === 12.0
+        && str_contains($mergedOvHtml, 'value="12"')
+        && str_contains($mergedOvHtml, 'placeholder="5.5"')
+        && ($mergedOvMonthly['2026-01'] ?? null) === 12.0
+        && (new ReflectionFunction('meb_trips_for_day'))->getNumberOfParameters() === 3
+        && str_contains($libSrc, 'meb_merge_nearby_trips($trips, meb_trip_merge_gap_seconds(), $sessions)')
     );
 
     return $failed === 0 ? 0 : 1;

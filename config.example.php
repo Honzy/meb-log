@@ -21,6 +21,9 @@ return [
         'timezone' => 'Europe/Prague',
         // Currency label (e.g. 'EUR', 'USD', 'CZK', or '' for language default).
         'currency' => 'EUR',
+        // Merge consecutive trips separated by a pause shorter than this many seconds without charging
+        // (default 900 = 15 min; set to 0 to disable merging).
+        'trip_merge_gap_seconds' => 900,
     ],
 
     // Optional hourly weather sync via Open-Meteo (free, no API key required).
