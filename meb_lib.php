@@ -742,6 +742,192 @@ function meb_set_session_manual_energy(int $id, ?float $manualKwh): void
     $stmt->close();
 }
 
+/**
+ * Parses a session timestamp from HTML datetime-local ("YYYY-MM-DDTHH:MM[:SS]") or SQL format
+ * ("YYYY-MM-DD HH:MM[:SS]") into normalized SQL "YYYY-MM-DD HH:MM:SS", or null if invalid.
+ */
+function meb_parse_session_datetime(string $raw, ?string $preserveSecondsFrom = null): ?string
+{
+    $raw = trim($raw);
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/', $raw, $m)) {
+        return null;
+    }
+    $year = (int) $m[1];
+    $month = (int) $m[2];
+    $day = (int) $m[3];
+    $hour = (int) $m[4];
+    $min = (int) $m[5];
+    $hasSec = isset($m[6]) && $m[6] !== '';
+    $sec = $hasSec ? (int) $m[6] : 0;
+    if (
+        $year < 2000 || $year > 2100
+        || !checkdate($month, $day, $year)
+        || $hour > 23 || $min > 59 || $sec > 59
+    ) {
+        return null;
+    }
+    $prefix = sprintf('%04d-%02d-%02d %02d:%02d', $year, $month, $day, $hour, $min);
+    if (
+        !$hasSec
+        && $preserveSecondsFrom !== null
+        && strlen($preserveSecondsFrom) >= 19
+        && substr($preserveSecondsFrom, 0, 16) === $prefix
+        && preg_match('/^\d{2}$/', substr($preserveSecondsFrom, 17, 2))
+    ) {
+        return $prefix . ':' . substr($preserveSecondsFrom, 17, 2);
+    }
+    return sprintf('%s:%02d', $prefix, $sec);
+}
+
+/**
+ * Validates edited charging session fields (start/end SoC and timestamps) against an existing row
+ * and recalculates `energy_kwh_est`, `cost`, and `status`. Pure function for offline testing.
+ *
+ * @param array<string,mixed> $existing
+ * @param array{start_soc_pct:?int,end_soc_pct:?int,started_at:string,ended_at:?string} $patch
+ * @return array{
+ *   started_at:string,
+ *   ended_at:?string,
+ *   start_soc_pct:?int,
+ *   end_soc_pct:?int,
+ *   energy_kwh_est:?float,
+ *   cost:?float,
+ *   status:string
+ * }
+ */
+function meb_validate_session_details_patch(array $existing, array $patch, ?float $capacityKwh = null): array
+{
+    $startSoc = $patch['start_soc_pct'];
+    $endSoc = $patch['end_soc_pct'];
+    if ($startSoc !== null && ($startSoc < 0 || $startSoc > 100)) {
+        throw new InvalidArgumentException(meb_t('err.soc_out_of_range'));
+    }
+    if ($endSoc !== null && ($endSoc < 0 || $endSoc > 100)) {
+        throw new InvalidArgumentException(meb_t('err.soc_out_of_range'));
+    }
+    if ($startSoc !== null && $endSoc !== null && $endSoc < $startSoc) {
+        throw new InvalidArgumentException(meb_t('err.soc_end_before_start'));
+    }
+
+    $existingStarted = isset($existing['started_at']) ? (string) $existing['started_at'] : null;
+    $existingEnded = isset($existing['ended_at']) && $existing['ended_at'] !== null ? (string) $existing['ended_at'] : null;
+    $existingStatus = (string) ($existing['status'] ?? 'closed');
+
+    $startedAt = meb_parse_session_datetime($patch['started_at'], $existingStarted);
+    if ($startedAt === null) {
+        throw new InvalidArgumentException(meb_t('err.invalid_datetime'));
+    }
+
+    $endedRaw = $patch['ended_at'] !== null ? trim($patch['ended_at']) : '';
+    $endedAt = null;
+    if ($endedRaw === '') {
+        if ($existingStatus !== 'open') {
+            throw new InvalidArgumentException(meb_t('err.ended_at_required'));
+        }
+    } else {
+        $endedAt = meb_parse_session_datetime($endedRaw, $existingEnded);
+        if ($endedAt === null) {
+            throw new InvalidArgumentException(meb_t('err.invalid_datetime'));
+        }
+        $startTs = strtotime($startedAt);
+        $endTs = strtotime($endedAt);
+        if ($startTs === false || $endTs === false || $endTs < $startTs) {
+            throw new InvalidArgumentException(meb_t('err.end_before_start'));
+        }
+    }
+
+    $status = ($existingStatus === 'open' && $endedAt !== null) ? 'closed' : $existingStatus;
+
+    $prevStartSoc = meb_nullable_int($existing['start_soc_pct'] ?? null);
+    $prevEndSoc = meb_nullable_int($existing['end_soc_pct'] ?? null);
+    $prevEst = meb_nullable_float($existing['energy_kwh_est'] ?? null);
+    $socChanged = $startSoc !== $prevStartSoc || $endSoc !== $prevEndSoc;
+
+    if ($socChanged) {
+        $cap = $capacityKwh ?? (float) (meb_config()['weconnect']['battery_capacity_kwh'] ?? 77.0);
+        $energyEst = meb_estimate_energy_kwh($startSoc, $endSoc, $cap);
+    } elseif ($prevEst === null && $startSoc !== null && $endSoc !== null) {
+        $cap = $capacityKwh ?? (float) (meb_config()['weconnect']['battery_capacity_kwh'] ?? 77.0);
+        $energyEst = meb_estimate_energy_kwh($startSoc, $endSoc, $cap);
+    } else {
+        $energyEst = $prevEst;
+    }
+
+    $cost = meb_session_recalc_cost([
+        'energy_kwh_est' => $energyEst,
+        'energy_kwh_manual' => $existing['energy_kwh_manual'] ?? null,
+        'price_per_kwh' => $existing['price_per_kwh'] ?? meb_default_price_per_kwh(),
+    ]);
+
+    return [
+        'started_at' => $startedAt,
+        'ended_at' => $endedAt,
+        'start_soc_pct' => $startSoc,
+        'end_soc_pct' => $endSoc,
+        'energy_kwh_est' => $energyEst,
+        'cost' => $cost,
+        'status' => $status,
+    ];
+}
+
+/**
+ * Updates editable session fields (start/end SoC and timestamps) and recalculates estimate and cost.
+ */
+function meb_update_session_details(
+    int $id,
+    ?int $startSoc,
+    ?int $endSoc,
+    string $startedAt,
+    ?string $endedAt
+): void {
+    if ($id < 1) {
+        throw new InvalidArgumentException(meb_t('err.invalid_session_id'));
+    }
+    $db = meb_db();
+    $stmt = $db->prepare(
+        'SELECT started_at, ended_at, start_soc_pct, end_soc_pct,
+                energy_kwh_est, energy_kwh_manual, price_per_kwh, status
+         FROM `' . meb_table('charge_sessions') . '` WHERE id = ? LIMIT 1'
+    );
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $row = $res ? $res->fetch_assoc() : null;
+    $stmt->close();
+    if ($row === null) {
+        throw new RuntimeException(meb_t('err.session_not_found'));
+    }
+
+    $validated = meb_validate_session_details_patch($row, [
+        'start_soc_pct' => $startSoc,
+        'end_soc_pct' => $endSoc,
+        'started_at' => $startedAt,
+        'ended_at' => $endedAt,
+    ]);
+
+    $now = meb_now_sql();
+    $stmt = $db->prepare(
+        'UPDATE `' . meb_table('charge_sessions') . '`
+         SET started_at = ?, ended_at = ?, start_soc_pct = ?, end_soc_pct = ?,
+             energy_kwh_est = ?, cost = ?, status = ?, updated_at = ?
+         WHERE id = ?'
+    );
+    $stmt->bind_param(
+        'ssiiddssi',
+        $validated['started_at'],
+        $validated['ended_at'],
+        $validated['start_soc_pct'],
+        $validated['end_soc_pct'],
+        $validated['energy_kwh_est'],
+        $validated['cost'],
+        $validated['status'],
+        $now,
+        $id
+    );
+    $stmt->execute();
+    $stmt->close();
+}
+
 function meb_meta_get(string $key): ?string
 {
     $db = meb_db();
@@ -6323,6 +6509,142 @@ function meb_run_self_test(): int
         && $dtAll['links'][0] === 'trips.php?month=2026-12'
         && str_contains($tripsPhpSrc, 'id="driveTimeChart"')
         && str_contains($tripsPhpSrc, 'fmtDuration')
+    );
+
+    // Manual charging session SoC & timestamp editing self-tests (offline).
+    $ok(
+        'meb_parse_session_datetime normalizes HTML/SQL timestamps, preserves unchanged seconds, and rejects invalid dates',
+        meb_parse_session_datetime('2026-12-25T13:05') === '2026-12-25 13:05:00'
+        && meb_parse_session_datetime('2026-12-25T13:05', '2026-12-25 13:05:42') === '2026-12-25 13:05:42'
+        && meb_parse_session_datetime('2026-12-25T13:06', '2026-12-25 13:05:42') === '2026-12-25 13:06:00'
+        && meb_parse_session_datetime('2026-12-25 13:05:19') === '2026-12-25 13:05:19'
+        && meb_parse_session_datetime('2026-02-30T10:00') === null
+        && meb_parse_session_datetime('2026-12-25T25:00') === null
+        && meb_parse_session_datetime('not-a-date') === null
+    );
+
+    $origSession = [
+        'started_at' => '2026-12-25 13:15:42',
+        'ended_at' => '2026-12-25 14:00:10',
+        'start_soc_pct' => null,
+        'end_soc_pct' => 80,
+        'energy_kwh_est' => null,
+        'energy_kwh_manual' => null,
+        'price_per_kwh' => 10.0,
+        'status' => 'closed',
+    ];
+    $fixedSession = meb_validate_session_details_patch($origSession, [
+        'start_soc_pct' => 30,
+        'end_soc_pct' => 80,
+        'started_at' => '2026-12-25T13:00',
+        'ended_at' => '2026-12-25T14:00',
+    ], 80.0);
+    // 50% of 80 kWh = 40.0 kWh est; with default loss factor -> cost = billed * 10
+    $expectedCost = meb_session_recalc_cost([
+        'energy_kwh_est' => 40.0,
+        'energy_kwh_manual' => null,
+        'price_per_kwh' => 10.0,
+    ]);
+    // Manual kWh overrides billing even after SoC edit, while estimate updates.
+    $manualOrig = $origSession;
+    $manualOrig['energy_kwh_manual'] = 42.0;
+    $fixedManual = meb_validate_session_details_patch($manualOrig, [
+        'start_soc_pct' => 30,
+        'end_soc_pct' => 80,
+        'started_at' => '2026-12-25T13:15',
+        'ended_at' => '2026-12-25T14:00',
+    ], 80.0);
+    // Tronity session without SoC keeps existing energy_kwh_est when only timestamps change.
+    $noSocOrig = [
+        'started_at' => '2026-12-25 10:00:00',
+        'ended_at' => '2026-12-25 11:00:00',
+        'start_soc_pct' => null,
+        'end_soc_pct' => null,
+        'energy_kwh_est' => 25.5,
+        'energy_kwh_manual' => null,
+        'price_per_kwh' => 8.0,
+        'status' => 'closed',
+    ];
+    $noSocFixed = meb_validate_session_details_patch($noSocOrig, [
+        'start_soc_pct' => null,
+        'end_soc_pct' => null,
+        'started_at' => '2026-12-25T09:50',
+        'ended_at' => '2026-12-25T11:00',
+    ], 80.0);
+    // Open session stays open with empty ended_at, and closes when ended_at is filled.
+    $openOrig = $origSession;
+    $openOrig['ended_at'] = null;
+    $openOrig['status'] = 'open';
+    $stillOpen = meb_validate_session_details_patch($openOrig, [
+        'start_soc_pct' => 20,
+        'end_soc_pct' => null,
+        'started_at' => '2026-12-25T13:15',
+        'ended_at' => null,
+    ], 80.0);
+    $nowClosed = meb_validate_session_details_patch($openOrig, [
+        'start_soc_pct' => 20,
+        'end_soc_pct' => 80,
+        'started_at' => '2026-12-25T13:15',
+        'ended_at' => '2026-12-25T14:30',
+    ], 80.0);
+    $ok(
+        'meb_validate_session_details_patch recalculates estimate/cost, preserves manual kWh & seconds, and handles open/closed status',
+        $fixedSession['started_at'] === '2026-12-25 13:00:00'
+        && $fixedSession['ended_at'] === '2026-12-25 14:00:10'
+        && $fixedSession['energy_kwh_est'] === 40.0
+        && $fixedSession['cost'] === $expectedCost
+        && $fixedManual['started_at'] === '2026-12-25 13:15:42'
+        && $fixedManual['energy_kwh_est'] === 40.0
+        && $fixedManual['cost'] === 420.0
+        && $noSocFixed['energy_kwh_est'] === 25.5
+        && $stillOpen['status'] === 'open'
+        && $stillOpen['ended_at'] === null
+        && $nowClosed['status'] === 'closed'
+        && $nowClosed['ended_at'] === '2026-12-25 14:30:00'
+    );
+
+    $rejectsBadPatch = static function (array $base, array $patch): bool {
+        try {
+            meb_validate_session_details_patch($base, $patch, 80.0);
+            return false;
+        } catch (InvalidArgumentException) {
+            return true;
+        }
+    };
+    $ok(
+        'meb_validate_session_details_patch rejects invalid SoC range, end<start SoC, bad timestamps, missing closed end, and end<start time',
+        $rejectsBadPatch($origSession, ['start_soc_pct' => -1, 'end_soc_pct' => 80, 'started_at' => '2026-12-25T13:00', 'ended_at' => '2026-12-25T14:00'])
+        && $rejectsBadPatch($origSession, ['start_soc_pct' => 20, 'end_soc_pct' => 101, 'started_at' => '2026-12-25T13:00', 'ended_at' => '2026-12-25T14:00'])
+        && $rejectsBadPatch($origSession, ['start_soc_pct' => 85, 'end_soc_pct' => 80, 'started_at' => '2026-12-25T13:00', 'ended_at' => '2026-12-25T14:00'])
+        && $rejectsBadPatch($origSession, ['start_soc_pct' => 20, 'end_soc_pct' => 80, 'started_at' => 'bad', 'ended_at' => '2026-12-25T14:00'])
+        && $rejectsBadPatch($origSession, ['start_soc_pct' => 20, 'end_soc_pct' => 80, 'started_at' => '2026-12-25T13:00', 'ended_at' => null])
+        && $rejectsBadPatch($origSession, ['start_soc_pct' => 20, 'end_soc_pct' => 80, 'started_at' => '2026-12-25T15:00', 'ended_at' => '2026-12-25T14:00'])
+    );
+
+    $sessTableHtml = meb_ui_render_sessions_table([
+        [
+            'id' => 42,
+            'started_at' => '2026-12-25 13:05:42',
+            'ended_at' => '2026-12-25 14:10:00',
+            'start_soc_pct' => 25,
+            'end_soc_pct' => 80,
+            'energy_kwh_est' => 47.3,
+            'energy_kwh_manual' => null,
+            'price_per_kwh' => 0.35,
+            'cost' => 18.21,
+            'max_power_kw' => 11.0,
+            'km_since_prev' => 210,
+            'status' => 'closed',
+        ],
+    ], 'tok_csrf', 0.35, 10, 'EUR', 'EUR/kWh');
+    $ok(
+        'sessions table renders collapsible edit form with SoC and datetime-local inputs',
+        str_contains($sessTableHtml, 'class="session-edit"')
+        && str_contains($sessTableHtml, 'name="action" value="edit_session"')
+        && str_contains($sessTableHtml, 'name="start_soc_pct"')
+        && str_contains($sessTableHtml, 'name="end_soc_pct"')
+        && str_contains($sessTableHtml, 'type="datetime-local" name="started_at" required value="2026-12-25T13:05"')
+        && str_contains($sessTableHtml, 'type="datetime-local" name="ended_at" required value="2026-12-25T14:10"')
     );
 
     return $failed === 0 ? 0 : 1;

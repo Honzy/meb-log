@@ -564,6 +564,63 @@ button.secondary, .btn.secondary {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+.session-edit {
+  margin: 0;
+}
+.session-edit summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 0.85rem;
+  white-space: nowrap;
+  list-style: none;
+  display: inline-block;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  background: var(--soft-bg);
+}
+.session-edit summary::-webkit-details-marker { display: none; }
+.session-edit summary:hover { border-color: var(--accent); }
+.session-edit[open] summary {
+  border-color: var(--accent);
+  margin-bottom: 0.5rem;
+}
+.session-edit-form {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 13.5rem;
+  padding: 0.55rem 0.6rem;
+  border: 1px solid var(--line);
+  background: var(--soft-bg);
+  text-align: left;
+}
+.session-edit-soc {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+.session-edit-form label {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  display: grid;
+  gap: 0.18rem;
+}
+.session-edit-form input[type="number"],
+.session-edit-form input[type="datetime-local"] {
+  width: 100%;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--line);
+  background: var(--input-bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.session-edit-form button {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.85rem;
+  justify-self: start;
+}
 @media (max-width: 960px) {
   .day-detail .table-wrap th,
   .day-detail .table-wrap td {
@@ -591,6 +648,7 @@ button.secondary, .btn.secondary {
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
+  .session-edit-form { min-width: 0; }
 }
 CSS;
 }
@@ -649,7 +707,7 @@ function meb_ui_handle_session_post(): array
     }
 
     $action = (string) ($_POST['action'] ?? '');
-    if ($action !== 'set_price' && $action !== 'set_manual_kwh') {
+    if ($action !== 'set_price' && $action !== 'set_manual_kwh' && $action !== 'edit_session') {
         return ['flash' => $flash, 'err' => $flashErr];
     }
 
@@ -675,7 +733,7 @@ function meb_ui_handle_session_post(): array
                 $errMsg = meb_t('common.err_db_unavailable');
             }
         }
-    } else {
+    } elseif ($action === 'set_manual_kwh') {
         try {
             meb_ensure_schema();
             $id = (int) ($_POST['session_id'] ?? 0);
@@ -699,6 +757,37 @@ function meb_ui_handle_session_post(): array
                 $errMsg = meb_t('common.err_db_unavailable');
             }
         }
+    } else {
+        try {
+            meb_ensure_schema();
+            $id = (int) ($_POST['session_id'] ?? 0);
+            $parseSoc = static function (string $key): ?int {
+                $raw = trim((string) ($_POST[$key] ?? ''));
+                if ($raw === '') {
+                    return null;
+                }
+                if (!preg_match('/^-?\d+$/', $raw)) {
+                    throw new InvalidArgumentException(meb_t('index.err_invalid_soc'));
+                }
+                return (int) $raw;
+            };
+            $startSoc = $parseSoc('start_soc_pct');
+            $endSoc = $parseSoc('end_soc_pct');
+            $startedAt = trim((string) ($_POST['started_at'] ?? ''));
+            $endedRaw = trim((string) ($_POST['ended_at'] ?? ''));
+            $endedAt = $endedRaw === '' ? null : $endedRaw;
+            meb_update_session_details($id, $startSoc, $endSoc, $startedAt, $endedAt);
+            $okMsg = meb_t('index.session_updated', ['id' => $id]);
+        } catch (InvalidArgumentException $e) {
+            $errMsg = $e->getMessage();
+        } catch (Throwable $e) {
+            if ($e instanceof RuntimeException && $e->getMessage() === meb_t('err.session_not_found')) {
+                $errMsg = $e->getMessage();
+            } else {
+                meb_log('session edit POST: ' . $e->getMessage(), false);
+                $errMsg = meb_t('common.err_db_unavailable');
+            }
+        }
     }
 
     if ($okMsg !== '') {
@@ -719,7 +808,7 @@ function meb_ui_handle_session_post(): array
 }
 
 /**
- * Renders the responsive charging sessions table with inline manual kWh and price forms.
+ * Renders the responsive charging sessions table with inline manual kWh, price, and collapsible detail forms.
  *
  * @param list<array<string,mixed>> $sessions
  */
@@ -733,6 +822,10 @@ function meb_ui_render_sessions_table(
     bool $showStatus = true
 ): string {
     $priceCol = meb_t('table.price_per_kwh', ['currency' => $currency]);
+    $dtInput = static fn (?string $dt): string => ($dt !== null && strlen($dt) >= 16)
+        ? (substr($dt, 0, 10) . 'T' . substr($dt, 11, 5))
+        : '';
+
     $out = '<div class="table-wrap"><table class="responsive"><thead><tr>'
         . '<th>' . meb_h(meb_t('table.start')) . '</th>'
         . '<th>' . meb_h(meb_t('table.end')) . '</th>'
@@ -743,6 +836,7 @@ function meb_ui_render_sessions_table(
         . '<th>' . meb_h(meb_t('table.cost')) . '</th>'
         . '<th>' . meb_h(meb_t('table.max_kw')) . '</th>'
         . ($showStatus ? '<th>' . meb_h(meb_t('table.status')) . '</th>' : '')
+        . '<th></th>'
         . '</tr></thead><tbody>';
 
     foreach ($sessions as $s) {
@@ -766,6 +860,10 @@ function meb_ui_render_sessions_table(
         $statusLabel = in_array($rawStatus, ['open', 'closed'], true)
             ? meb_t('status.' . $rawStatus)
             : $rawStatus;
+        $startSocVal = $s['start_soc_pct'] !== null && $s['start_soc_pct'] !== '' ? (string) (int) $s['start_soc_pct'] : '';
+        $endSocVal = $s['end_soc_pct'] !== null && $s['end_soc_pct'] !== '' ? (string) (int) $s['end_soc_pct'] : '';
+        $startedInputVal = $dtInput(isset($s['started_at']) ? (string) $s['started_at'] : null);
+        $endedInputVal = $dtInput(isset($s['ended_at']) && $s['ended_at'] !== null ? (string) $s['ended_at'] : null);
 
         $kwhHint = '';
         if ($manual !== null) {
@@ -777,6 +875,34 @@ function meb_ui_render_sessions_table(
                 . meb_h(meb_t('index.kwh_hint_est', ['est' => (string) $est, 'loss' => (string) $lossPct, 'billed' => (string) $billed]))
                 . '</span>';
         }
+
+        $editCell = '<details class="session-edit">'
+            . '<summary>' . meb_h(meb_t('common.edit')) . '</summary>'
+            . '<form method="post" class="session-edit-form">'
+            . '<input type="hidden" name="csrf" value="' . meb_h($csrf) . '">'
+            . '<input type="hidden" name="action" value="edit_session">'
+            . '<input type="hidden" name="session_id" value="' . $sid . '">'
+            . '<div class="session-edit-soc">'
+            . '<label>' . meb_h(meb_t('index.edit_start_soc'))
+                . '<input type="number" name="start_soc_pct" min="0" max="100" step="1" inputmode="numeric"'
+                    . ' value="' . meb_h($startSocVal) . '">'
+            . '</label>'
+            . '<label>' . meb_h(meb_t('index.edit_end_soc'))
+                . '<input type="number" name="end_soc_pct" min="0" max="100" step="1" inputmode="numeric"'
+                    . ' value="' . meb_h($endSocVal) . '">'
+            . '</label>'
+            . '</div>'
+            . '<label>' . meb_h(meb_t('index.edit_started_at'))
+                . '<input type="datetime-local" name="started_at" required value="' . meb_h($startedInputVal) . '">'
+            . '</label>'
+            . '<label>' . meb_h(meb_t('index.edit_ended_at'))
+                . '<input type="datetime-local" name="ended_at"'
+                    . ($rawStatus !== 'open' ? ' required' : '')
+                    . ' value="' . meb_h($endedInputVal) . '">'
+            . '</label>'
+            . '<button type="submit">' . meb_h(meb_t('common.save')) . '</button>'
+            . '</form>'
+            . '</details>';
 
         $out .= '<tr>'
             . '<td class="num" data-label="' . meb_h(meb_t('table.start')) . '">' . meb_h((string) $s['started_at']) . '</td>'
@@ -818,6 +944,7 @@ function meb_ui_render_sessions_table(
             . '</td>'
             . '<td class="num" data-label="' . meb_h(meb_t('table.max_kw')) . '">' . meb_h((string) ($s['max_power_kw'] ?? '—')) . '</td>'
             . ($showStatus ? '<td data-label="' . meb_h(meb_t('table.status')) . '">' . meb_h($statusLabel) . '</td>' : '')
+            . '<td data-label="' . meb_h(meb_t('common.edit')) . '">' . $editCell . '</td>'
             . '</tr>';
     }
 
