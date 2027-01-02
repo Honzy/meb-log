@@ -23,10 +23,14 @@ if ($monthYm !== '' && !preg_match('/^\d{4}-\d{2}$/', $monthYm)) {
 }
 
 $daily = [];
+$dailyDuration = [];
 $dailyCharging = [];
 $socReadings = [];
 $yearSeries = null;
 $monthSeries = null;
+$driveTimeYearSeries = null;
+$driveTimeMonthSeries = null;
+$driveTimeAllSeries = null;
 $chgYearSeries = null;
 $chgMonthSeries = null;
 $cost100YearSeries = null;
@@ -39,6 +43,7 @@ $view = 'years'; // years | year | month
 try {
     meb_ensure_schema();
     $daily = meb_trips_daily_km();
+    $dailyDuration = meb_trips_daily_duration();
     $dailyCharging = meb_charging_daily_stats();
 
     $yearSet = [];
@@ -54,6 +59,7 @@ try {
     if ($monthYm !== '') {
         $socReadings = meb_soc_readings();
         $monthSeries = meb_trips_month_series($monthYm, $daily);
+        $driveTimeMonthSeries = meb_drive_time_month_series($monthYm, $dailyDuration);
         $chgMonthSeries = meb_charging_month_series($monthYm, $dailyCharging);
         $year = (int) substr($monthYm, 0, 4);
         $mIdx = (int) substr($monthYm, 5, 2) - 1;
@@ -76,6 +82,7 @@ try {
     } elseif ($year >= 2000 && $year <= 2100) {
         $socReadings = meb_soc_readings();
         $yearSeries = meb_trips_year_series($year, $daily);
+        $driveTimeYearSeries = meb_drive_time_year_series($year, $dailyDuration);
         $chgYearSeries = meb_charging_year_series($year, $dailyCharging);
         $cost100YearSeries = meb_cost_per_100km_year_series(
             $year,
@@ -92,6 +99,7 @@ try {
         $socReadings = meb_soc_readings();
         $year = $years[0];
         $yearSeries = meb_trips_year_series($year, $daily);
+        $driveTimeYearSeries = meb_drive_time_year_series($year, $dailyDuration);
         $chgYearSeries = meb_charging_year_series($year, $dailyCharging);
         $cost100YearSeries = meb_cost_per_100km_year_series(
             $year,
@@ -107,6 +115,7 @@ try {
     } else {
         $socReadings = meb_soc_readings();
         $monthlySocBounds = meb_monthly_soc_bounds($socReadings);
+        $driveTimeAllSeries = meb_drive_time_all_series($dailyDuration);
         $consTempSeries = meb_consumption_temp_series(null, null, $daily);
         $distTempSeries = meb_consumption_by_distance_temp_db(null);
         $pricePie = meb_kwh_by_price_for_period(null, null);
@@ -193,6 +202,24 @@ if ($view === 'year' && $yearSeries !== null && $chgYearSeries !== null && $cost
             'stackedDatasets' => $priceStacked['datasets'] ?? [],
         ],
     ];
+    if ($driveTimeYearSeries !== null) {
+        $chartsPayload[] = [
+            'id' => 'driveTimeChart',
+            'label' => meb_t('charts.drive_time'),
+            'labels' => $driveTimeYearSeries['labels'],
+            'values' => $driveTimeYearSeries['hours'],
+            'avg' => $driveTimeYearSeries['avg_hours'],
+            'unit' => meb_t('unit.hour_short'),
+            'decimals' => 1,
+            'avgDecimals' => 1,
+            'durationScale' => 3600,
+            'emptyLabel' => meb_t('charts.no_drive'),
+            'barColor' => '#5b6ca8',
+            'hoverColor' => '#3b4878',
+            'avgColor' => '#3d6f8c',
+            'links' => $monthLinks,
+        ];
+    }
 } elseif ($view === 'month' && $monthSeries !== null && $chgMonthSeries !== null && $cost100MonthSeries !== null) {
     $chartsPayload = [
         [
@@ -254,6 +281,43 @@ if ($view === 'year' && $yearSeries !== null && $chgYearSeries !== null && $cost
             'hoverColor' => '#28526e',
             'avgColor' => '#b84a39',
             'links' => null,
+        ],
+    ];
+    if ($driveTimeMonthSeries !== null) {
+        $chartsPayload[] = [
+            'id' => 'driveTimeChart',
+            'label' => meb_t('charts.drive_time'),
+            'labels' => $driveTimeMonthSeries['labels'],
+            'values' => $driveTimeMonthSeries['minutes'],
+            'avg' => $driveTimeMonthSeries['avg_minutes'],
+            'unit' => 'min',
+            'decimals' => 0,
+            'avgDecimals' => 0,
+            'durationScale' => 60,
+            'emptyLabel' => meb_t('charts.no_drive'),
+            'barColor' => '#5b6ca8',
+            'hoverColor' => '#3b4878',
+            'avgColor' => '#3d6f8c',
+            'links' => null,
+        ];
+    }
+} elseif ($view === 'years' && $driveTimeAllSeries !== null && $driveTimeAllSeries['labels'] !== []) {
+    $chartsPayload = [
+        [
+            'id' => 'driveTimeChart',
+            'label' => meb_t('charts.drive_time'),
+            'labels' => $driveTimeAllSeries['labels'],
+            'values' => $driveTimeAllSeries['hours'],
+            'avg' => $driveTimeAllSeries['avg_hours'],
+            'unit' => meb_t('unit.hour_short'),
+            'decimals' => 1,
+            'avgDecimals' => 1,
+            'durationScale' => 3600,
+            'emptyLabel' => meb_t('charts.no_drive'),
+            'barColor' => '#5b6ca8',
+            'hoverColor' => '#3b4878',
+            'avgColor' => '#3d6f8c',
+            'links' => $driveTimeAllSeries['links'],
         ],
     ];
 }
@@ -342,6 +406,9 @@ $jsI18n = [
     'noData' => meb_t('charts.js_no_data'),
     'diffPrefix' => meb_t('charts.js_diff_prefix'),
     'tempAxis' => meb_t('charts.js_temp_axis'),
+    'unitDay' => meb_t('unit.day_short'),
+    'unitHour' => meb_t('unit.hour_short'),
+    'unitMin' => meb_t('unit.min_short'),
     'tripsForms' => meb_lang_catalog()['charts.trips_count'] ?? ['one' => '{count} trip', 'other' => '{count} trips'],
 ];
 
@@ -600,6 +667,7 @@ header('Cache-Control: no-store');
         <?php foreach ($years as $y): ?>
           <?php
             $ys = meb_trips_year_series((int) $y, $daily);
+            $dtY = meb_drive_time_year_series((int) $y, $dailyDuration);
             $cs = meb_charging_year_series((int) $y, $dailyCharging);
             $c100 = meb_cost_per_100km_year_series((int) $y, $ys, $cs, $monthlySocBounds ?? []);
           ?>
@@ -607,6 +675,9 @@ header('Cache-Control: no-store');
             <strong><?= (int) $y ?></strong>
             <span class="meta">
               · <?= meb_h(meb_fmt_num($ys['total'], 0)) ?> km
+              <?php if ($dtY['total_seconds'] > 0): ?>
+                · <?= meb_h(meb_format_duration_seconds($dtY['total_seconds'])) ?>
+              <?php endif; ?>
               <?php if ($cs['cost_total'] > 0): ?>
                 · <?= meb_h(meb_fmt_num($cs['cost_total'], 0) . ' ' . $currency) ?>
               <?php endif; ?>
@@ -670,6 +741,44 @@ header('Cache-Control: no-store');
       <div class="pie-wrap"><canvas id="pricePieChart" aria-label="<?= meb_h(meb_t('charts.aria_pie')) ?>"></canvas></div>
     </div>
   <?php endif; ?>
+
+  <?php if ($error === '' && $view === 'month' && $driveTimeMonthSeries !== null): ?>
+    <h2 class="chart-title"><?= meb_h(meb_t('charts.title_drive_time')) ?></h2>
+    <div class="chart-meta">
+      <span><?= meb_h(meb_t('common.total')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeMonthSeries['total_seconds'])) ?></strong></span>
+      <?php if ($driveTimeMonthSeries['avg_seconds'] !== null): ?>
+        <span><?= meb_h(meb_t('charts.avg_drive_day')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeMonthSeries['avg_seconds'])) ?></strong></span>
+      <?php endif; ?>
+    </div>
+    <div class="chart-panel">
+      <div class="chart-wrap"><canvas id="driveTimeChart" aria-label="<?= meb_h(meb_t('charts.aria_daily_drive_time')) ?>"></canvas></div>
+      <p class="hint-tap"><?= meb_h(meb_t('charts.hint_drive_time')) ?></p>
+    </div>
+  <?php elseif ($error === '' && $view === 'year' && $driveTimeYearSeries !== null): ?>
+    <h2 class="chart-title"><?= meb_h(meb_t('charts.title_drive_time')) ?></h2>
+    <div class="chart-meta">
+      <span><?= meb_h(meb_t('common.total')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeYearSeries['total_seconds'])) ?></strong></span>
+      <?php if ($driveTimeYearSeries['avg_seconds'] !== null): ?>
+        <span><?= meb_h(meb_t('charts.avg_drive_month')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeYearSeries['avg_seconds'])) ?></strong></span>
+      <?php endif; ?>
+    </div>
+    <div class="chart-panel">
+      <div class="chart-wrap"><canvas id="driveTimeChart" aria-label="<?= meb_h(meb_t('charts.aria_monthly_drive_time')) ?>"></canvas></div>
+      <p class="hint-tap"><?= meb_h(meb_t('charts.hint_drive_time')) ?></p>
+    </div>
+  <?php elseif ($error === '' && $view === 'years' && $driveTimeAllSeries !== null && $driveTimeAllSeries['labels'] !== []): ?>
+    <h2 class="chart-title"><?= meb_h(meb_t('charts.title_drive_time_all')) ?></h2>
+    <div class="chart-meta">
+      <span><?= meb_h(meb_t('common.total')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeAllSeries['total_seconds'])) ?></strong></span>
+      <?php if ($driveTimeAllSeries['avg_seconds'] !== null): ?>
+        <span><?= meb_h(meb_t('charts.avg_drive_month')) ?> <strong class="num"><?= meb_h(meb_format_duration_seconds($driveTimeAllSeries['avg_seconds'])) ?></strong></span>
+      <?php endif; ?>
+    </div>
+    <div class="chart-panel">
+      <div class="chart-wrap"><canvas id="driveTimeChart" aria-label="<?= meb_h(meb_t('charts.aria_all_drive_time')) ?>"></canvas></div>
+      <p class="hint-tap"><?= meb_h(meb_t('charts.hint_drive_time')) ?> <?= meb_h(meb_t('charts.hint_tap_month_short')) ?></p>
+    </div>
+  <?php endif; ?>
 </main>
 
 <?php if ($chartsPayload !== [] || $piePayload !== null || $consTempPayload !== null || $distTempPayload !== null): ?>
@@ -709,6 +818,18 @@ header('Cache-Control: no-store');
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
+
+  const fmtDuration = (totalSeconds) => {
+    const s = Math.max(0, Math.round(Number(totalSeconds)));
+    const days = Math.floor(s / 86400);
+    const hours = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const parts = [];
+    if (days > 0) parts.push(days + (i18n.unitDay || 'd'));
+    if (hours > 0 || days > 0) parts.push(hours + (i18n.unitHour || 'h'));
+    parts.push(mins + (i18n.unitMin || 'm'));
+    return parts.join(' ');
+  };
 
   const fmtTrips = (n) => {
     const abs = Math.abs(Number(n));
@@ -821,6 +942,9 @@ header('Cache-Control: no-store');
               label(ctx) {
                 if (ctx.dataset._isAvg) {
                   if (ctx.parsed.y == null) return null;
+                  if (cfg.durationScale) {
+                    return i18n.avgLabel + ': ' + fmtDuration(ctx.parsed.y * cfg.durationScale);
+                  }
                   return i18n.avgLabel + ': ' + fmt(ctx.parsed.y, cfg.avgDecimals) + ' ' + cfg.unit;
                 }
                 if (isStacked) {
@@ -834,6 +958,9 @@ header('Cache-Control: no-store');
                   return ctx.dataset.label;
                 }
                 if (ctx.parsed.y == null) return cfg.emptyLabel;
+                if (cfg.durationScale) {
+                  return fmtDuration(ctx.parsed.y * cfg.durationScale);
+                }
                 return fmt(ctx.parsed.y, cfg.decimals) + ' ' + cfg.unit;
               },
             },
@@ -853,7 +980,7 @@ header('Cache-Control: no-store');
             grid: { color: theme.grid, borderDash: [4, 4] },
             ticks: {
               color: theme.muted,
-              callback(v) { return fmt(v, cfg.decimals === 2 ? 1 : 0); },
+              callback(v) { return fmt(v, cfg.decimals > 0 ? 1 : 0); },
             },
             border: { display: false },
             title: { display: true, text: cfg.unit, color: theme.muted, font: { size: 12 } },

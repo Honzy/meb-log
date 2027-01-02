@@ -1644,6 +1644,254 @@ function meb_trips_month_series(string $ym, ?array $daily = null): array
 }
 
 /**
+ * Daily driving duration in seconds reconstructed from chronological [captured_at, odometer_km, ?soc_pct] readings.
+ * Uses the same nearby-trip merging and charging guard as daily/chart trip views.
+ *
+ * @param list<array{0:string,1:int,2?:?int}> $readings
+ * @param list<array<string,mixed>> $sessions
+ * @return array<string,int> YYYY-MM-DD => seconds
+ */
+function meb_trips_daily_duration_from_readings(
+    array $readings,
+    array $sessions = [],
+    ?int $mergeGapSeconds = null
+): array {
+    $trips = meb_trips_from_readings($readings);
+    $gap = $mergeGapSeconds ?? meb_trip_merge_gap_seconds();
+    if ($gap > 0 && count($trips) > 1) {
+        $trips = meb_merge_nearby_trips($trips, $gap, $sessions);
+    }
+
+    $daily = [];
+    foreach ($trips as $t) {
+        $day = (string) ($t['day'] ?? '');
+        if ($day === '') {
+            continue;
+        }
+        $startTs = strtotime((string) ($t['start_at'] ?? ''));
+        $endTs = strtotime((string) ($t['end_at'] ?? ''));
+        if ($startTs === false || $endTs === false || $endTs <= $startTs) {
+            continue;
+        }
+        $daily[$day] = ($daily[$day] ?? 0) + ($endTs - $startTs);
+    }
+    ksort($daily);
+    return $daily;
+}
+
+/**
+ * Daily driving duration in seconds from database snapshots (with charging-session merge guard).
+ *
+ * @return array<string,int> YYYY-MM-DD => seconds
+ */
+function meb_trips_daily_duration(): array
+{
+    $db = meb_db();
+    $readings = [];
+    $res = $db->query(
+        'SELECT captured_at, odometer_km, soc_pct
+         FROM `' . meb_table('snapshots') . '`
+         WHERE odometer_km IS NOT NULL
+         ORDER BY captured_at ASC, id ASC'
+    );
+    if ($res instanceof mysqli_result) {
+        while ($row = $res->fetch_assoc()) {
+            $odo = meb_nullable_int($row['odometer_km'] ?? null);
+            if ($odo !== null) {
+                $readings[] = [
+                    (string) $row['captured_at'],
+                    $odo,
+                    meb_nullable_int($row['soc_pct'] ?? null),
+                ];
+            }
+        }
+        $res->free();
+    }
+    if ($readings === []) {
+        return [];
+    }
+    return meb_trips_daily_duration_from_readings($readings, meb_charge_session_windows_db());
+}
+
+/**
+ * Monthly driving time series for a given year (12 months; null = 0s / no driving).
+ *
+ * @param array<string,int>|null $dailySeconds
+ * @return array{
+ *   year:int,
+ *   labels:list<string>,
+ *   seconds:list<?int>,
+ *   hours:list<?float>,
+ *   total_seconds:int,
+ *   avg_seconds:?int,
+ *   avg_hours:?float
+ * }
+ */
+function meb_drive_time_year_series(int $year, ?array $dailySeconds = null): array
+{
+    $dailySeconds ??= meb_trips_daily_duration();
+    $labels = meb_czech_month_shorts();
+    $sums = array_fill(0, 12, 0);
+    $has = array_fill(0, 12, false);
+    foreach ($dailySeconds as $day => $sec) {
+        if ((int) substr($day, 0, 4) !== $year || $sec <= 0) {
+            continue;
+        }
+        $m = (int) substr($day, 5, 2);
+        if ($m < 1 || $m > 12) {
+            continue;
+        }
+        $idx = $m - 1;
+        $sums[$idx] += (int) $sec;
+        $has[$idx] = true;
+    }
+
+    $seconds = array_fill(0, 12, null);
+    $hours = array_fill(0, 12, null);
+    $positive = [];
+    $total = 0;
+    for ($i = 0; $i < 12; $i++) {
+        if ($has[$i]) {
+            $seconds[$i] = $sums[$i];
+            $hours[$i] = round($sums[$i] / 3600.0, 2);
+            $total += $sums[$i];
+            $positive[] = $sums[$i];
+        }
+    }
+    $avgSec = $positive !== [] ? (int) round(array_sum($positive) / count($positive)) : null;
+    return [
+        'year' => $year,
+        'labels' => $labels,
+        'seconds' => $seconds,
+        'hours' => $hours,
+        'total_seconds' => $total,
+        'avg_seconds' => $avgSec,
+        'avg_hours' => $avgSec !== null ? round($avgSec / 3600.0, 2) : null,
+    ];
+}
+
+/**
+ * Daily driving time series for a month YYYY-MM (null = 0s / no driving).
+ *
+ * @param array<string,int>|null $dailySeconds
+ * @return array{
+ *   ym:string,
+ *   label:string,
+ *   labels:list<string>,
+ *   seconds:list<?int>,
+ *   minutes:list<?float>,
+ *   total_seconds:int,
+ *   avg_seconds:?int,
+ *   avg_minutes:?float
+ * }
+ */
+function meb_drive_time_month_series(string $ym, ?array $dailySeconds = null): array
+{
+    if (!preg_match('/^(\d{4})-(\d{2})$/', $ym, $m)) {
+        return [
+            'ym' => $ym,
+            'label' => $ym,
+            'labels' => [],
+            'seconds' => [],
+            'minutes' => [],
+            'total_seconds' => 0,
+            'avg_seconds' => null,
+            'avg_minutes' => null,
+        ];
+    }
+    $dailySeconds ??= meb_trips_daily_duration();
+    $year = (int) $m[1];
+    $month = (int) $m[2];
+    $daysInMonth = (int) (new DateTimeImmutable(sprintf('%04d-%02d-01', $year, $month)))
+        ->format('t');
+
+    $labels = [];
+    $seconds = [];
+    $minutes = [];
+    $positive = [];
+    $total = 0;
+    for ($d = 1; $d <= $daysInMonth; $d++) {
+        $labels[] = (string) $d;
+        $key = sprintf('%04d-%02d-%02d', $year, $month, $d);
+        $sec = (int) ($dailySeconds[$key] ?? 0);
+        if ($sec > 0) {
+            $seconds[] = $sec;
+            $minutes[] = round($sec / 60.0, 1);
+            $total += $sec;
+            $positive[] = $sec;
+        } else {
+            $seconds[] = null;
+            $minutes[] = null;
+        }
+    }
+    $avgSec = $positive !== [] ? (int) round(array_sum($positive) / count($positive)) : null;
+    return [
+        'ym' => $ym,
+        'label' => meb_format_month_label($ym),
+        'labels' => $labels,
+        'seconds' => $seconds,
+        'minutes' => $minutes,
+        'total_seconds' => $total,
+        'avg_seconds' => $avgSec,
+        'avg_minutes' => $avgSec !== null ? round($avgSec / 60.0, 1) : null,
+    ];
+}
+
+/**
+ * Chronological monthly driving time series across all recorded months (for the all-years view).
+ *
+ * @param array<string,int>|null $dailySeconds
+ * @return array{
+ *   labels:list<string>,
+ *   seconds:list<int>,
+ *   hours:list<float>,
+ *   links:list<string>,
+ *   total_seconds:int,
+ *   avg_seconds:?int,
+ *   avg_hours:?float
+ * }
+ */
+function meb_drive_time_all_series(?array $dailySeconds = null): array
+{
+    $dailySeconds ??= meb_trips_daily_duration();
+    $byYm = [];
+    foreach ($dailySeconds as $day => $sec) {
+        if ($sec <= 0) {
+            continue;
+        }
+        $ym = substr($day, 0, 7);
+        if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
+            continue;
+        }
+        $byYm[$ym] = ($byYm[$ym] ?? 0) + (int) $sec;
+    }
+    ksort($byYm);
+
+    $labels = [];
+    $seconds = [];
+    $hours = [];
+    $links = [];
+    $total = 0;
+    foreach ($byYm as $ym => $sec) {
+        $labels[] = meb_format_month_label($ym);
+        $seconds[] = $sec;
+        $hours[] = round($sec / 3600.0, 2);
+        $links[] = 'trips.php?month=' . rawurlencode($ym);
+        $total += $sec;
+    }
+    $avgSec = $seconds !== [] ? (int) round($total / count($seconds)) : null;
+    return [
+        'labels' => $labels,
+        'seconds' => $seconds,
+        'hours' => $hours,
+        'links' => $links,
+        'total_seconds' => $total,
+        'avg_seconds' => $avgSec,
+        'avg_hours' => $avgSec !== null ? round($avgSec / 3600.0, 2) : null,
+    ];
+}
+
+/**
  * Aggregates charging sessions by calendar day (YYYY-MM-DD of started_at).
  *
  * @param list<array<string,mixed>> $sessions
@@ -6040,6 +6288,41 @@ function meb_run_self_test(): int
         && ($mergedOvMonthly['2026-01'] ?? null) === 12.0
         && (new ReflectionFunction('meb_trips_for_day'))->getNumberOfParameters() === 3
         && str_contains($libSrc, 'meb_merge_nearby_trips($trips, meb_trip_merge_gap_seconds(), $sessions)')
+    );
+
+    // Driving time chart series self-tests (offline).
+    $dtDaily = meb_trips_daily_duration_from_readings([
+        ['2026-12-25 13:05:00', 10000, 80],
+        ['2026-12-25 13:10:00', 10008, 80],
+        ['2026-12-25 13:15:00', 10008, 75], // merged into 13:05-13:20 (900s)
+        ['2026-12-25 13:20:00', 10019, 75],
+        ['2026-12-25 17:15:00', 10019, 75],
+        ['2026-12-25 17:30:00', 10038, 70], // 900s -> day total 1800s (30 min)
+        ['2027-01-02 09:00:00', 10038, 70],
+        ['2027-01-02 09:30:00', 10068, 62],
+        ['2027-01-02 10:00:00', 10098, 55], // 3600s (60 min)
+    ], [], 900);
+    $dtYear26 = meb_drive_time_year_series(2026, $dtDaily);
+    $dtMonthDec = meb_drive_time_month_series('2026-12', $dtDaily);
+    $dtAll = meb_drive_time_all_series($dtDaily);
+    $tripsPhpSrc = (string) file_get_contents(__DIR__ . '/trips.php');
+    $ok(
+        'driving time series: daily duration, yearly hours, monthly minutes, all-time series, and trips.php chart',
+        ($dtDaily['2026-12-25'] ?? 0) === 1800
+        && ($dtDaily['2027-01-02'] ?? 0) === 3600
+        && $dtYear26['total_seconds'] === 1800
+        && $dtYear26['hours'][11] === 0.5
+        && $dtYear26['avg_seconds'] === 1800
+        && $dtMonthDec['total_seconds'] === 1800
+        && $dtMonthDec['minutes'][24] === 30.0
+        && $dtMonthDec['avg_minutes'] === 30.0
+        && count($dtAll['labels']) === 2
+        && $dtAll['hours'] === [0.5, 1.0]
+        && $dtAll['total_seconds'] === 5400
+        && $dtAll['avg_seconds'] === 2700
+        && $dtAll['links'][0] === 'trips.php?month=2026-12'
+        && str_contains($tripsPhpSrc, 'id="driveTimeChart"')
+        && str_contains($tripsPhpSrc, 'fmtDuration')
     );
 
     return $failed === 0 ? 0 : 1;
